@@ -1,4 +1,4 @@
-/** Materialize the exact K-Plex source package and reader files into one build input. */
+/** Materialize the exact shared K-Plex sources and reader files into one build input. */
 import {execFileSync} from "node:child_process";
 import {createHash} from "node:crypto";
 import {mkdir, readFile, readdir, writeFile} from "node:fs/promises";
@@ -7,7 +7,6 @@ import {fileURLToPath} from "node:url";
 
 const reader = fileURLToPath(new URL("../", import.meta.url));
 const read = (root, path) => readFile(join(root, path));
-const packageName = "@zsviczian/kplex-web-shared";
 
 /** Git arguments and the upstream URL are explicit. No local commands run from fetched code. */
 function git(directory, ...args) {
@@ -35,46 +34,20 @@ async function checkout({repository, revision}) {
   return cached;
 }
 
-/** Resolve the installed registry package, including an unpublished tarball in a local test. */
-async function installedSource() {
-  let manifest;
-  try {
-    manifest = fileURLToPath(import.meta.resolve(`${packageName}/package.json`));
-  } catch (error) {
-    if (error.code === "ERR_MODULE_NOT_FOUND") return;
-    throw error;
-  }
-  const root = dirname(manifest);
-  const metadata = JSON.parse((await readFile(manifest, "utf8")));
-  const {revision, pluginVersion} = metadata.kplexSource ?? {};
-  if (!/^[0-9a-f]{40}$/.test(revision) || !/^\d+\.\d+\.\d+$/.test(pluginVersion)) {
-    throw new Error("Shared npm package has invalid source metadata");
-  }
-  return {root, inventory: "files.json", metadata, revision, version: pluginVersion};
-}
-
-/** Build the plugin-tagged pack from the plugin's exact source tree during integration. */
-async function checkoutSource() {
-  const root = process.env.KPLEX_SHARED_SOURCE ? resolve(process.env.KPLEX_SHARED_SOURCE) :
-    await checkout(JSON.parse((await read(reader, "shared-source.json")).toString()));
-  const metadata = JSON.parse((await read(root, "packages/web-shared/package.json")).toString());
-  const {version} = JSON.parse((await read(root, "manifest.json")).toString());
-  return {root, inventory: "packages/web-shared/files.json", metadata, revision: git(root, "rev-parse", "HEAD"), version};
-}
-
 /** Stage a content-addressed input so old files cannot satisfy imports in a newer build. */
 export async function prepareWebInput() {
-  const source = process.env.KPLEX_SHARED_SOURCE ? await checkoutSource() : await installedSource() ?? await checkoutSource();
-  const inventory = JSON.parse((await read(source.root, source.inventory)).toString());
-  if (source.metadata.name !== packageName || !Array.isArray(inventory) || new Set(inventory).size !== inventory.length) {
-    throw new Error("Invalid shared source package");
+  const source = process.env.KPLEX_SHARED_SOURCE ? resolve(process.env.KPLEX_SHARED_SOURCE) :
+    await checkout(JSON.parse(await readFile(join(reader, "shared-source.json"), "utf8")));
+  const inventory = JSON.parse(await readFile(join(source, "packages/web-shared/files.json"), "utf8"));
+  if (!Array.isArray(inventory) || new Set(inventory).size !== inventory.length) {
+    throw new Error("Invalid shared source inventory");
   }
   const allowed = /^(?:src\/(?:core|lang|ui\/(?:features|components))\/[\w./-]+\.tsx?|src\/application\/publish\/runtimePack\.ts|scripts\/compact-localization\.mjs|styles\.css|LICENSE)$/;
   if (inventory.some(path => typeof path !== "string" || !allowed.test(path) || path.split("/").includes(".."))) {
-    throw new Error("Shared source package contains a nonportable path");
+    throw new Error("Shared source inventory contains a nonportable path");
   }
   const entries = await Promise.all([
-    ...inventory.map(async path => [path, await read(source.root, path)]),
+    ...inventory.map(async path => [path, await read(source, path)]),
     ...(await readdir(join(reader, "src/web"), {withFileTypes: true})).map(async entry => {
       if (!entry.isFile()) throw new Error("Expected an ordinary reader source file");
       const path = `src/web/${entry.name}`;
@@ -91,5 +64,6 @@ export async function prepareWebInput() {
     await mkdir(dirname(target), {recursive: true});
     await writeFile(target, contents);
   }));
-  return {input, version: source.version, sharedRevision: source.revision, relativeInput: relative(reader, input).replaceAll("\\", "/")};
+  const {version} = JSON.parse(await readFile(join(source, "manifest.json"), "utf8"));
+  return {input, version, sharedRevision: git(source, "rev-parse", "HEAD"), relativeInput: relative(reader, input).replaceAll("\\", "/")};
 }
