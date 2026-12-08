@@ -1,0 +1,30 @@
+{
+  "name": "@zsviczian/kplex-web",
+  "version": "0.0.8",
+  "private": true,
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "description": "Browser reader and offline runtime pack for K-Plex publications.",
+  "engines": {
+    "node": ">=22.22.2 <23"
+  },
+  "scripts": {
+    "build": "node scripts/build-web-runtime.mjs",
+    "lint": "eslint --max-warnings 0 \"src/web/**/*.{ts,tsx}\"",
+    "test": "node --test tests/*.test.mjs",
+    "pack:reader": "npm pack ./dist-web/npm --pack-destination dist-web"
+  },
+  "dependencies": {
+    "react": "19.3.0",
+    "react-dom": "19.3.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.17",
+    "@types/react": "^19.1.10",
+    "@types/react-dom": "^19.1.7",
+    "esbuild": "0.25.5",
+    "eslint": "^9.39.5",
+    "typescript": "^5.8.3",
+    "typescript-eslint": "^8.57.0"
+  }
+}
