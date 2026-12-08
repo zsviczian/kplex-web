@@ -1,0 +1,33 @@
+name: Verify web reader
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      KPLEX_WEB_SOURCE_COMMIT: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
+      - run: npm test
+      - run: npm run pack:reader
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kplex-web-package
+          path: dist-web/*.tgz
+          if-no-files-found: error
+          retention-days: 14
