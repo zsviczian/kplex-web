@@ -44,6 +44,15 @@
 .kplex-publication-header span { font-size: .85rem; color: var(--text-muted); }
 .kplex-publication-heading { display: flex; align-items: center; gap: .375rem; min-width: 0; }
 .kplex-publication-heading h1 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kplex-publication-heading .kplex-publication-canvas-name {
+  min-width: 0;
+  max-width: clamp(7rem, 26vw, 18rem);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border-inline-start: 1px solid var(--background-modifier-border);
+  padding-inline-start: .45rem;
+}
 .kplex-publication-header .kplex-publication-brand {
   display: grid; place-items: center; flex: none; width: var(--kplex-publication-control-size); height: var(--kplex-publication-control-size); padding: 0;
   border-radius: .4rem;

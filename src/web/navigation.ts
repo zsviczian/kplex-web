@@ -4,6 +4,7 @@ import type {NodeId} from "../core/graph/model";
 import {readCanvasSettings, sameCanvasSettings, writeCanvasSettings} from "./canvasSettings";
 import type {PublicationCanvasSettings} from "../core/plex/publicationCanvas";
 import {publicationIdMatches, type Publication} from "./publication";
+import {publishedElasticCanvas, publishedElasticEntry} from "./elasticPublication";
 
 export type PublicationLocation = Readonly<{id: NodeId; fragment?: string; canvas?: Partial<PublicationCanvasSettings>}>;
 type AddressProblem = "missing" | "ambiguous";
@@ -32,8 +33,23 @@ function decodeFragment(value: string): string | undefined {
   }
 }
 
+/** Preserve explicit note navigation when its target is outside the named canvas. */
+function bindCanvas(publication: Publication, location: PublicationLocation, openEntry = false): PublicationLocation {
+  const defaults = publication.manifest?.canvasDefaults;
+  const view = location.canvas?.view ?? defaults?.view;
+  if (view !== "elastic") {
+    return location.canvas?.canvas === undefined ? location : {...location, canvas: {...location.canvas, canvas: undefined}};
+  }
+  const canvas = publishedElasticCanvas(publication, location.canvas?.canvas ?? defaults?.canvas);
+  if (canvas && (openEntry || canvas.cards.some(card => card.node === location.id))) {
+    return {...location, id: openEntry ? publishedElasticEntry(canvas) : location.id,
+      canvas: {...location.canvas, view, canvas: canvas.id}};
+  }
+  return {...location, canvas: {...location.canvas, view: "compass", canvas: undefined}};
+}
+
 /** Read the public URL with a non-disclosing fallback for a missing ID. */
-function locationFrom(publication: Publication, url: URL): {
+function locationFrom(publication: Publication, url: URL, useSiteDefaults = true): {
   location: PublicationLocation; addressProblem?: AddressProblem; matches: readonly NodeId[];
 } {
   const local = url.protocol === "file:" && url.hash.startsWith("#node=") ? new URLSearchParams(url.hash.slice(1)) : null;
@@ -42,7 +58,8 @@ function locationFrom(publication: Publication, url: URL): {
   const id = matches.length === 1 ? matches[0] : undefined;
   const fragment = local ? decodeFragment(encodeURIComponent(local.get("fragment") ?? "")) : decodeFragment(url.hash);
   const canvas = readCanvasSettings(url.searchParams, local);
-  return {location: {id: id ?? publication.entry, fragment: id || raw === null ? fragment : undefined, canvas},
+  const location = {id: id ?? publication.entry, fragment: id || raw === null ? fragment : undefined, canvas};
+  return {location: useSiteDefaults || canvas.view !== undefined ? bindCanvas(publication, location, raw === null) : location,
     addressProblem: raw === null || id ? undefined : matches.length ? "ambiguous" : "missing", matches};
 }
 
@@ -60,13 +77,13 @@ export function documentDestination(raw: string, site: URL, publication: Publica
     const url = new URL(raw, site);
     if (url.origin !== site.origin || url.pathname !== site.pathname && url.pathname !== `${site.pathname}index.html`) return undefined;
     if (raw.startsWith("#node=") && site.protocol === "file:") {
-      const {location, addressProblem} = locationFrom(publication, url);
+      const {location, addressProblem} = locationFrom(publication, url, false);
       return addressProblem ? undefined : location;
     }
     if (raw.startsWith("#")) return {id: currentId, fragment: decodeFragment(url.hash)};
     const value = url.searchParams.get("node") ?? url.searchParams.get("node-id");
     if (!value) return undefined;
-    const {location, addressProblem} = locationFrom(publication, url);
+    const {location, addressProblem} = locationFrom(publication, url, false);
     return addressProblem ? undefined : location;
   } catch {
     return undefined;
@@ -95,7 +112,7 @@ export function readPublicationAddress(raw: string, base: URL, publication: Publ
     const page = (path: string) => path.endsWith("/") ? path + "index.html" : path;
     if (page(url.pathname) !== page(base.pathname)
       || !(url.searchParams.has("node") || url.searchParams.has("node-id") || url.protocol === "file:" && url.hash.startsWith("#node="))) return undefined;
-    return locationFrom(publication, url);
+    return locationFrom(publication, url, false);
   } catch {
     return undefined;
   }
@@ -115,7 +132,8 @@ export function usePublicationNavigation(publication: Publication, owner: Window
   prepare.current = beforeNavigate;
   const publicationId = publication.manifest?.id;
   const [state, setState] = useState<NavigationState>(() => {
-    const initial = owner ? locationFrom(publication, new URL(owner.location.href)) : {location: {id: publication.entry}, addressProblem: undefined};
+    const initial = owner ? locationFrom(publication, new URL(owner.location.href))
+      : {location: bindCanvas(publication, {id: publication.entry}, true), addressProblem: undefined};
     const browser = owner && publicationId ? readBrowserPosition(owner.history.state, publicationId) ?? {position: 0, last: 0} : undefined;
     return {entries: [initial.location], index: 0, addressProblem: initial.addressProblem, browser, visits: [initial.location]};
   });
@@ -142,7 +160,7 @@ export function usePublicationNavigation(publication: Publication, owner: Window
 
   /** Route canvas, addresses, search and safe document links through one history operation. */
   function activate(destination: PublicationLocation): boolean {
-    const location = {...destination, canvas: {...attention.canvas, ...destination.canvas}};
+    const location = bindCanvas(publication, {...destination, canvas: {...attention.canvas, ...destination.canvas}});
     if (!publication.nodes.has(location.id) || !state.addressProblem && attention.id === location.id
       && attention.fragment === location.fragment && sameCanvasSettings(attention.canvas, location.canvas)) return false;
     prepare.current(location.id);
@@ -160,9 +178,8 @@ export function usePublicationNavigation(publication: Publication, owner: Window
 
   /** Change only the current address. Setting changes do not add extra steps to note history. */
   function changeCanvas(settings: Partial<PublicationCanvasSettings>) {
-    const canvas = {...attention.canvas, ...settings};
-    if (sameCanvasSettings(attention.canvas, canvas)) return;
-    const location = {...attention, canvas};
+    const location = bindCanvas(publication, {...attention, canvas: {...attention.canvas, ...settings}});
+    if (sameCanvasSettings(attention.canvas, location.canvas)) return;
     if (owner && publicationId && state.browser) {
       owner.history.replaceState(owner.history.state, "", publicationAddress(new URL(owner.location.href), location));
     }

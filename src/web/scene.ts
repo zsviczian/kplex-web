@@ -1,17 +1,20 @@
-/** Resolve shared Compass and Mind Map projection and paint geometry for a standalone publication. */
+/** Resolve shared view projection and paint geometry for a standalone publication. */
 import type {NodeId} from "../core/graph/model";
-import {LinkDirection, RelationType} from "../core/graph/relations";
-import {connectorGatePoint, edgeGeometry} from "../core/plex/connectorGeometry";
+import {LinkDirection, RelationType, type Role} from "../core/graph/relations";
+import {connectorCenterPoints, connectorGatePoint, edgeGeometry} from "../core/plex/connectorGeometry";
 import {gateDiameter, nodeLabelFontSize, nodeSize, siblingNodeSize} from "../core/plex/nodeGeometry";
 import {publicationRoles} from "../core/plex/publication";
 import {classicNodePorts, classicViewDefinition} from "../core/plex/views/classic/definition";
 import {siblingScale, type ClassicGeometryPreferences} from "../core/plex/views/classic/geometry";
 import {composeCrossLinks, crossLinkPort} from "../core/plex/views/crossLinks";
+import {elasticViewDefinition} from "../core/plex/views/elastic/definition";
+import {ELASTIC_LIMITS} from "../core/plex/views/elastic/document";
 import {mindMapViewDefinition} from "../core/plex/views/mindmap/definition";
 import type {MindMapState} from "../core/plex/views/mindmap/state";
-import type {PhysicalPort, PlexArea, PlexOccurrence, PlexViewEdge, PlexViewRelation, ViewPoint} from "../core/plex/views/contracts";
+import type {PhysicalPort, PlexArea, PlexOccurrence, PlexViewEdge, PlexViewRelation, ViewPoint, ViewRect} from "../core/plex/views/contracts";
 import type {Publication} from "./publication";
 import type {PublicationView} from "../core/plex/publicationCanvas";
+import type {ReaderElasticCanvas} from "./elasticPublication";
 
 const defaultGeometry: ClassicGeometryPreferences = {
   compactingFactor: 2, horizontalCompactingFactor: 2, compactView: false, minLinkLength: 18,
@@ -29,7 +32,8 @@ function isStrip(id: string | undefined): id is PublicationStripId {
 
 /** Resolve the publication's presentation around the same projection and layout used in Obsidian. */
 export function publicationScene(publication: Publication, attention: NodeId, renderSiblings = true,
-  view: PublicationView = "compass", mindMapState?: MindMapState, showCrossLinks = false, childColumnLimit?: number) {
+  view: PublicationView = "compass", mindMapState?: MindMapState, showCrossLinks = false, childColumnLimit?: number,
+  elastic?: ReaderElasticCanvas, elasticWindow?: ViewRect) {
   const {read} = publication;
   const appearance = publication.manifest?.appearance;
   const flipped = appearance?.flip ?? false;
@@ -40,15 +44,19 @@ export function publicationScene(publication: Publication, attention: NodeId, re
     wrapNodeLabels: appearance?.typography?.wrapNodeLabels ?? defaultTypography.wrapNodeLabels,
     propertyFontSize: appearance?.typography?.propertyFontSize ?? defaultTypography.propertyFontSize};
   const ports = classicNodePorts(flipped);
-  const mindMap = view === "mindmap", definition = mindMap ? mindMapViewDefinition : classicViewDefinition;
-  const projection = definition.project({attention, read, maximum: appearance?.maximum ?? 100,
-    ...(mindMap ? {layoutRoot: attention, state: mindMapState} : {state: {renderSiblings},
-      configuration: {status: "available", values: {flipEastWest: flipped}}})});
+  const mindMap = view === "mindmap";
+  const definition = elastic ? elasticViewDefinition : mindMap ? mindMapViewDefinition : classicViewDefinition;
+  const projection = elastic ? definition.project({attention, read, maximum: ELASTIC_LIMITS.scene, state: null,
+    document: {document: elastic.document, retained: [elastic.entry], viewport: elasticWindow, showCrossLinks}})
+    : definition.project({attention, read, maximum: appearance?.maximum ?? 100,
+      ...(mindMap ? {layoutRoot: attention, state: mindMapState} : {state: {renderSiblings},
+        configuration: {status: "available", values: {flipEastWest: flipped}}})});
   if (!projection) throw new Error("Publication attention is unavailable");
   const measured = projection.occurrences.map(occurrence => {
     const node = occurrence.nodeId && read.node(occurrence.nodeId);
     if (!node) throw new Error("Publication occurrence is unavailable");
     const center = occurrence.id === projection.entry;
+    const centerGeometry = center && !elastic;
     const sibling = occurrence.role === "sibling";
     const scale = sibling ? siblingScale(preferences) : 1;
     const published = publication.published.get(node.id);
@@ -57,12 +65,14 @@ export function publicationScene(publication: Publication, attention: NodeId, re
     const inferred = occurrence.relation?.relationType === RelationType.INFERRED ? roles?.inferred : undefined;
     const role = center ? roles?.center : sibling ? roles?.sibling : undefined;
     const style = {...published?.style, ...inferred, ...role};
-    const styleFont = role?.fontSize ?? inferred?.fontSize ?? published?.style?.fontSize ?? (center ? 30 : sibling ? 15 : 20);
+    const styleFont = (elastic ? undefined : role?.fontSize) ?? inferred?.fontSize ?? published?.style?.fontSize ?? (centerGeometry ? 30 : sibling ? 15 : 20);
     const gateRadius = role?.gateRadius ?? inferred?.gateRadius ?? published?.style?.gateRadius ?? 5;
-    const fontSize = nodeLabelFontSize(styleFont * scale, center, typography.baseFontSize) * (sibling && publication.manifest ? .7 : 1);
-    const base = nodeSize(node.name, styleFont, typography, center, node.maxLabelLength);
-    if (style.icon != null) base.width += center ? 22 : 17;
-    const size = siblingNodeSize(base, scale, styleFont * scale, typography);
+    const fontSize = nodeLabelFontSize(styleFont * scale, centerGeometry, typography.baseFontSize) * (sibling && publication.manifest ? .7 : 1);
+    const base = nodeSize(node.name, styleFont, typography, centerGeometry, node.maxLabelLength);
+    if ((elastic ? published?.style?.icon : style.icon) != null) base.width += centerGeometry ? 22 : 17;
+    const measuredSize = siblingNodeSize(base, scale, styleFont * scale, typography);
+    const card = elastic?.cards.get(occurrence.id);
+    const size = {width: card?.width ?? measuredSize.width, height: card?.height ?? measuredSize.height};
     return {occurrence, node, center, fontSize, style, gateSize: gateDiameter({gateRadius: gateRadius * scale}),
       measurement: {id: occurrence.id, ...size, expandedWidth: size.width, expandedReserve: 0, mini: null, envelope: null,
         controlReserve: occurrence.branch?.canExpand ? {right: 0, bottom: 23} : undefined}};
@@ -71,7 +81,7 @@ export function publicationScene(publication: Publication, attention: NodeId, re
     {...preferences, alignSiblingsToFirstParent: Boolean(publication.manifest)}, false);
   const crossLinks: PlexViewEdge[] = [];
   let crossLinksLimited = false;
-  if (showCrossLinks) {
+  if (showCrossLinks && !elastic) {
     type PositionedThought = ViewPoint & {node: NodeId; occurrence: PlexOccurrence};
     const copies = new Map<string, PositionedThought[]>();
     for (const {node, occurrence, center} of measured) {
@@ -90,9 +100,10 @@ export function publicationScene(publication: Publication, attention: NodeId, re
     });
   }
   const allEdges = [...projection.edges, ...crossLinks];
+  const centered = projection.connectionPresentation === "node-centers";
   const connections = new Map<string, Map<PhysicalPort, number>>();
-  if (mindMap) {
-    /** Mind Map gates follow the actual physical connectors. */
+  if (mindMap || elastic && !centered) {
+    /** These views count rendered incidence at its actual connector gates. */
     const count = (id: string, port: PhysicalPort): void => {
       const byPort = connections.get(id) ?? new Map<PhysicalPort, number>();
       byPort.set(port, (byPort.get(port) ?? 0) + 1);
@@ -106,12 +117,13 @@ export function publicationScene(publication: Publication, attention: NodeId, re
   }
   const cards = measured.map(({occurrence, node, center, fontSize, gateSize, style}) => {
     const area = occurrence.areaId === "right" && preferences.lateralArrangement === "left" ? "left" : occurrence.areaId;
+    const role: Role | "center" = occurrence.role ?? (elastic && !center ? "child" : "center");
     return {
-      id: occurrence.id, node, center, fontSize, gateSize, style, role: occurrence.role ?? "center" as const,
+      id: occurrence.id, node, center, fontSize, gateSize, style, role,
       bounds: layout.positions.get(occurrence.id)!,
       branch: occurrence.branch,
       strip: isStrip(area) && strips.has(area) ? area : undefined,
-      gates: mindMap ? [...connections.get(occurrence.id) ?? []].map(([side, count]) => ({side, count}))
+      gates: centered ? [] : mindMap || elastic ? [...connections.get(occurrence.id) ?? []].map(([side, count]) => ({side, count}))
         : (Object.keys(ports) as PhysicalPort[]).map(side => {
           const role = ports[side]!;
           const peers = role === "left" ? "previous" : role === "right" ? "next" : null;
@@ -122,19 +134,24 @@ export function publicationScene(publication: Publication, attention: NodeId, re
     };
   });
   const cardById = new Map(cards.map(card => [card.id, card]));
-  const edges = allEdges.map((edge, index) => {
+  const edges = allEdges.flatMap((edge, index) => {
     const source = cardById.get(edge.source)!, target = cardById.get(edge.target)!;
-    const route = edgeGeometry(connectorGatePoint(source.bounds, edge.sourcePort, source.gateSize),
-      connectorGatePoint(target.bounds, edge.targetPort, target.gateSize), edge.sourcePort, edge.targetPort, "bezier");
-    const direction = edge.kind === "semantic" ? edge.relation.direction : null;
+    const endpoints = centered ? connectorCenterPoints({...source.bounds, radius: source.center ? 18 : 12},
+      {...target.bounds, radius: target.center ? 18 : 12}) : {
+        source: connectorGatePoint(source.bounds, edge.sourcePort, source.gateSize),
+        target: connectorGatePoint(target.bounds, edge.targetPort, target.gateSize),
+      };
+    if (!endpoints) return [];
+    const route = edgeGeometry(endpoints.source, endpoints.target, edge.sourcePort, edge.targetPort, projection.connectorStyle ?? "bezier");
+    const direction = edge.kind === "semantic" ? edge.relation.direction : edge.local?.direction;
     const style = edge.kind === "semantic" ? publication.linkStyle(edge.sourceNode, edge.targetNode, edge.relation.role) : undefined;
-    const label = edge.kind === "semantic" ? edge.relation.definition ?? null : null;
-    return {id: edge.id, source: edge.source, target: edge.target, route, label, labelSize: style?.labelSize, labelColor: style?.labelColor,
-      crossLink: index >= projection.edges.length,
+    const label = (edge.kind === "semantic" ? edge.relation.definition : edge.local?.label) ?? null;
+    return [{id: edge.id, source: edge.source, target: edge.target, route, label, labelSize: style?.labelSize, labelColor: style?.labelColor,
+      crossLink: index >= projection.edges.length || edge.kind === "semantic" && edge.crossLink === true,
       sourcePort: edge.sourcePort, targetPort: edge.targetPort,
       stroke: style?.stroke, strokeWidth: style?.width,
       startHead: style?.startHead ?? ((style?.arrowStart ?? (direction === LinkDirection.FROM || direction === LinkDirection.BOTH)) ? "arrow" : undefined),
-      endHead: style?.endHead ?? ((style?.arrowEnd ?? (direction === LinkDirection.TO || direction === LinkDirection.BOTH)) ? "arrow" : undefined)};
+      endHead: style?.endHead ?? ((style?.arrowEnd ?? (direction === LinkDirection.TO || direction === LinkDirection.BOTH)) ? "arrow" : undefined)}];
   });
   return {cards, cardById, edges, strips, wrap: typography.wrapNodeLabels, truncated: projection.truncated || crossLinksLimited, projection};
 }

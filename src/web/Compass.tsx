@@ -1,9 +1,9 @@
 /** Render one standalone reader's navigation, scrollable graph and camera. */
 import {Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent} from "react";
 import {nodeId, type NodeId} from "../core/graph/model";
-import {publicationThemePath} from "../core/plex/publication";
+import {publicationThemePath, type PublishedElasticCanvas} from "../core/plex/publication";
 import {SEARCH_FOCUS_SHORTCUT} from "../core/plex/shortcutPresentation";
-import type {ViewPoint} from "../core/plex/views/contracts";
+import type {ViewPoint, ViewRect} from "../core/plex/views/contracts";
 import {reduceMindMap} from "../core/plex/views/mindmap/actions";
 import type {MindMapState} from "../core/plex/views/mindmap/state";
 import {compassControls, readerThemeControls} from "../lang/webPublication";
@@ -26,6 +26,7 @@ import {lateralDockMinWidth, PublicationWorkspace} from "./PublicationWorkspace"
 import {publicationCardBounds, publicationEdgeRoute, publicationScene, type PublicationScrollOffsets, type PublicationStripBounds} from "./scene";
 import {readPublicationTheme, selectPublicationTheme} from "./theme";
 import type {PublicationThemeMode} from "../core/plex/publicationTheme";
+import {elasticPublicationWindow, preparePublishedElastic, publishedElasticCanvas, publishedElasticEntry} from "./elasticPublication";
 
 type Camera = ViewPoint & {scale: number};
 type Pointer = ViewPoint & {inStrip: boolean};
@@ -38,6 +39,7 @@ const toolbarThemes = [["light", readerThemeControls.light, "sun"], ["dark", rea
 const dockChoices = [["right", compassControls.sidecarRight], ["left", compassControls.sidecarLeft], ["bottom", compassControls.sidecarBottom]] as const;
 const dockIcons = {right: "panel-right", left: "panel-left", bottom: "panel-bottom"} as const;
 const narrowGraphWidth = 600;
+const minimumElasticScale = .025;
 const emptyScroll: PublicationScrollOffsets = {};
 
 /** Keep wheel input and one-finger scrolling local to a clipped column. */
@@ -51,28 +53,41 @@ function gesture(first: Pointer, second?: Pointer) {
     distance: Math.max(1, Math.hypot(first.x - second.x, first.y - second.y))} : {...first, distance: 1};
 }
 
-/** Mount-local navigation and camera. Pointer moves only touch the camera transform. */
+/** Mount-local navigation, camera and the bounded shared view scene. */
 export function Compass({publication, markerPrefix, resources, browser}: {publication: Publication; markerPrefix: string; resources?: PublicationResources; browser?: Window}) {
   const reader = useRef<HTMLElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const exitLayer = useRef<HTMLDivElement>(null);
   const motion = usePublicationMotion(viewport, exitLayer);
-  const navigation = usePublicationNavigation(publication, browser, motion.capture);
+  const spatialNavigation = useRef(false);
+  const navigation = usePublicationNavigation(publication, browser, id => {
+    if (!spatialNavigation.current) motion.capture(id);
+  });
   const attention = navigation.attention.id;
   const settings: PublicationCanvasSettings = {...defaultPublicationCanvas,
     crosslinks: publication.manifest?.appearance?.showCrossLinks ?? defaultPublicationCanvas.crosslinks,
     ...publication.manifest?.canvasDefaults,
     ...navigation.attention.canvas};
   const {view, siblings: showSiblings, crosslinks: showCrossLinks, ontology: showOntology, sidecar: sidecarOpen} = settings;
+  const namedCanvas = view === "elastic" ? publishedElasticCanvas(publication, settings.canvas) : undefined;
+  const elastic = useMemo(() => namedCanvas && preparePublishedElastic(namedCanvas), [namedCanvas]);
+  spatialNavigation.current = Boolean(elastic);
+  const [canvasWindow, setCanvasWindow] = useState<{id: string; bounds: ViewRect}>();
+  const currentCanvasWindow = useRef<typeof canvasWindow>(undefined);
+  const renderedCanvas = useRef<typeof namedCanvas>(undefined);
+  const renderedAttention = useRef<NodeId>(undefined);
+  const graphSize = useRef({width: 0, height: 0});
   const [mindMapState, setMindMapState] = useState<MindMapState>();
   const [hovered, setHovered] = useState<HoverTarget | null>(null);
   const hover = useRef<HoverHighlight<HoverTarget>>(null);
   const [childColumnLimit, setChildColumnLimit] = useState<number>();
   const [canDockLaterally, setCanDockLaterally] = useState(true);
   const dock = canDockLaterally ? settings.dock : "bottom";
-  const scene = useMemo(() => publicationScene(publication, attention, showSiblings, view, mindMapState, showCrossLinks, childColumnLimit),
-    [publication, attention, showSiblings, view, mindMapState, showCrossLinks, childColumnLimit]);
-  const viewLabel = view === "mindmap" ? compassControls.mindMap : compassControls.view;
+  const elasticWindow = canvasWindow?.id === namedCanvas?.id ? canvasWindow?.bounds : undefined;
+  const scene = useMemo(() => publicationScene(publication, attention, showSiblings, view, mindMapState, showCrossLinks, childColumnLimit,
+    elastic, elasticWindow), [publication, attention, showSiblings, view, mindMapState, showCrossLinks, childColumnLimit, elastic, elasticWindow]);
+  const viewLabel = namedCanvas ? `${compassControls.elastic} · ${namedCanvas.title}`
+    : view === "mindmap" ? compassControls.mindMap : compassControls.view;
   const entry = scene.cards.find(card => card.center)!;
   const [stripScroll, setStripScroll] = useState<{attention: NodeId; offsets: PublicationScrollOffsets}>();
   const scrolls = stripScroll?.attention === attention ? stripScroll.offsets : emptyScroll;
@@ -197,15 +212,41 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     return () => abort.abort();
   }, [resources]);
 
+  /** Reproject a spatial viewport when its padded tile changes, without laying out on pointer pixels. */
+  function syncElasticWindow(next: Camera) {
+    const {width, height} = graphSize.current;
+    if (!namedCanvas || !width || !height) return;
+    const bounds = elasticPublicationWindow(next, width, height);
+    const current = currentCanvasWindow.current;
+    if (current?.id === namedCanvas.id && bounds.x === current.bounds.x && bounds.y === current.bounds.y
+      && bounds.width === current.bounds.width && bounds.height === current.bounds.height) return;
+    const updated = {id: namedCanvas.id, bounds};
+    currentCanvasWindow.current = updated;
+    setCanvasWindow(updated);
+  }
+
+  /** Keep pan/zoom immediate while changing the mounted window only across coarse tiles. */
   function paint(next: Camera) {
     camera.current = next;
     if (group.current) group.current.style.transform = `translate(${next.x}px, ${next.y}px) scale(${next.scale})`;
+    syncElasticWindow(next);
   }
 
   /** Fit the visible frames without zooming out to contain their hidden rows. */
   function fit() {
     const element = viewport.current;
     if (!element) return;
+    if (elastic) {
+      const {x, y, width, height} = elastic.bounds;
+      const availableWidth = element.clientWidth - 44, availableHeight = element.clientHeight - 44;
+      if (availableWidth <= 0 || availableHeight <= 0) return;
+      const scale = Math.max(minimumElasticScale, Math.min(1, availableWidth / width, availableHeight / height));
+      const centerX = width * scale <= availableWidth ? x + width / 2 : entry.bounds.x;
+      const centerY = height * scale <= availableHeight ? y + height / 2 : entry.bounds.y;
+      manuallyMoved.current = false;
+      paint({x: -centerX * scale, y: -centerY * scale, scale});
+      return;
+    }
     let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
     const include = (x: number, y: number, width: number, height: number) => {
       left = Math.min(left, x); right = Math.max(right, x + width);
@@ -233,11 +274,22 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     paint({x: -entry.bounds.x * scale, y: -entry.bounds.y * scale, scale});
   }
 
+  /** Reveal a searched or keyboard-focused card only when it is wholly outside the viewport. */
+  function revealElasticCard(bounds: ViewRect) {
+    const {width, height} = graphSize.current;
+    if (!width || !height) return;
+    const {x, y, scale} = camera.current;
+    if (Math.abs(bounds.x * scale + x) > (width + bounds.width * scale) / 2
+      || Math.abs(bounds.y * scale + y) > (height + bounds.height * scale) / 2) {
+      paint({x: -bounds.x * scale, y: -bounds.y * scale, scale});
+    }
+  }
+
   function adjust(anchor: ViewPoint, destination: ViewPoint, factor: number) {
     motion.cancel();
     hover.current?.clear();
     const {x, y, scale} = camera.current;
-    const nextScale = Math.max(.25, Math.min(3, scale * factor));
+    const nextScale = Math.max(elastic ? minimumElasticScale : .25, Math.min(3, scale * factor));
     manuallyMoved.current = true;
     paint({x: destination.x - (anchor.x - x) * nextScale / scale, y: destination.y - (anchor.y - y) * nextScale / scale, scale: nextScale});
   }
@@ -254,8 +306,13 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   useLayoutEffect(() => {
     const element = viewport.current;
     if (!element) return;
-    fit();
-    motion.play(attention, camera.current.scale);
+    graphSize.current = {width: element.clientWidth, height: element.clientHeight};
+    if (!elastic || renderedCanvas.current !== namedCanvas) fit();
+    else if (renderedAttention.current !== attention) revealElasticCard(entry.bounds);
+    renderedCanvas.current = namedCanvas;
+    renderedAttention.current = attention;
+    if (elastic) motion.cancel();
+    else motion.play(attention, camera.current.scale);
     if (focusCenter.current) {
       element.querySelector<HTMLElement>("[data-publication-center]")?.focus({preventScroll: true});
       focusCenter.current = false;
@@ -273,7 +330,12 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
       if (state.points.size > 0 && state.moved && event.cancelable) event.preventDefault();
     };
     const owner = element.ownerDocument.defaultView;
-    const observer = owner ? new owner.ResizeObserver(() => {if (!manuallyMoved.current) fit();}) : null;
+    const observer = owner ? new owner.ResizeObserver(() => {
+      const wasVisible = graphSize.current.width > 0 && graphSize.current.height > 0;
+      graphSize.current = {width: element.clientWidth, height: element.clientHeight};
+      if (elastic && wasVisible) syncElasticWindow(camera.current);
+      else if (!manuallyMoved.current) fit();
+    }) : null;
     observer?.observe(element);
     element.addEventListener("wheel", onWheel, {passive: false});
     element.addEventListener("touchstart", onTouch, {passive: false});
@@ -284,11 +346,18 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
       element.removeEventListener("touchstart", onTouch);
       element.removeEventListener("touchmove", onTouch);
     };
-  }, [publication, attention, view, showSiblings, mindMapState, childColumnLimit]);
+  }, [publication, attention, view, showSiblings, mindMapState, childColumnLimit, elastic]);
 
   function activate(id: NodeId, fromKeyboard: boolean) {
     const canvas = publication.published.get(id)?.url ? {sidecar: true} : undefined;
     if (navigation.activate({id, canvas}) && id !== attention) focusCenter.current = fromKeyboard;
+  }
+
+  /** Opening a named canvas retains the current thought if it belongs to that saved map. */
+  function openElasticCanvas(canvas: PublishedElasticCanvas) {
+    const id = canvas.cards.some(card => card.node === attention) ? attention : publishedElasticEntry(canvas);
+    navigation.activate({id, fragment: id === attention ? navigation.attention.fragment : undefined,
+      canvas: {view: "elastic", canvas: canvas.id}});
   }
 
   /** Return focus to the persistent header action when a Sidecar close button is removed. */
@@ -379,6 +448,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
         if (forward > 0 && weight < distance) {nearest = index; distance = weight;}
       }
       const next = cards[nearest];
+      if (elastic && next?.dataset.publicationOccurrence) revealElasticCard(scene.cardById.get(next.dataset.publicationOccurrence)!.bounds);
       next?.focus({preventScroll: !next.closest(stripScrollSelector)});
     } else return;
     event.preventDefault();
@@ -494,6 +564,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     </button>}</Fragment>;
   }
   const canvas = <div ref={viewport} className="kplex-publication-viewport" role="group" aria-label={viewLabel} tabIndex={0}
+      data-publication-elastic={namedCanvas?.id}
       onKeyDown={onKey} onPointerOver={onPointerOver} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerEnd} onPointerCancel={onPointerEnd}
       onLostPointerCapture={/** Transferring a card's implicit capture to the viewport keeps that contact live. */ event => {
         if (!event.currentTarget.hasPointerCapture(event.pointerId)) onPointerEnd(event);
@@ -545,7 +616,9 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   return <main ref={reader} className={`kplex-publication${resources ? " kplex-publication-production" : ""}`} style={colorStyle}
     onKeyDown={browser ? undefined : event => readerKey.current(event.nativeEvent)}>
     <header className="kplex-publication-header">
-      <div className="kplex-publication-heading"><PublicationBrand /><h1>{publication.title}</h1></div>
+      <div className="kplex-publication-heading"><PublicationBrand /><h1>{publication.title}</h1>
+        {namedCanvas && <span className="kplex-publication-canvas-name" title={namedCanvas.title}>{namedCanvas.title}</span>}
+      </div>
       <div className="kplex-publication-controls">
         <PublicationControl icon="arrow-left" label={compassControls.back} onClick={() => navigation.move(-1)} disabled={!navigation.canGoBack}
           aria-keyshortcuts={shortcuts.back} title={compassControls.backTooltip} />
@@ -594,8 +667,12 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
         select: () => navigation.changeCanvas({theme})}))} />}
     {canvasMenu && <PublicationCanvasMenu anchor={canvasMenu.anchor} point={canvasMenu.point} onDismiss={() => setCanvasMenu(null)}
       choices={[
-        {label: compassControls.view, kind: "menuitemradio", checked: view === "compass", select: () => navigation.changeCanvas({view: "compass"})},
+        {label: compassControls.view, kind: "menuitemradio", checked: !namedCanvas && view !== "mindmap", select: () => navigation.changeCanvas({view: "compass"})},
         {label: compassControls.mindMap, kind: "menuitemradio", checked: view === "mindmap", select: () => navigation.changeCanvas({view: "mindmap"})},
+        ...(publication.manifest?.canvases?.length ? [{label: compassControls.elastic,
+          choices: publication.manifest.canvases.map(canvas => ({id: canvas.id, label: canvas.title, kind: "menuitemradio" as const,
+            checked: namedCanvas?.id === canvas.id, select: () => openElasticCanvas(canvas)})),
+        }] : []),
         {label: compassControls.crossLinks, kind: "menuitemcheckbox", checked: showCrossLinks, select: () => navigation.changeCanvas({crosslinks: !showCrossLinks})},
         ...(view === "compass" ? [{label: compassControls.showSiblings, kind: "menuitemcheckbox" as const, checked: showSiblings, select: toggleSiblings}] : []),
         {label: compassControls.linkOntology, kind: "menuitemcheckbox", checked: showOntology, select: () => navigation.changeCanvas({ontology: !showOntology})},

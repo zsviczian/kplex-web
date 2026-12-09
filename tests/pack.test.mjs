@@ -21,6 +21,7 @@ test("the CDN and packaged reader preserve their public entries and offline reso
   const pack = await readRuntimePack(JSON.parse(await read("dist-web/npm/runtime-pack.json")), digest);
   assert.equal(pack.offlineFolder, true);
   assert.equal(pack.canvasDefaults, true);
+  assert.equal(pack.elasticCanvases, true);
   for (const {path, text} of pack.files) {
     assert.equal(await read("dist-web/npm/" + path.replace(/^runtime\//, "")), text);
   }

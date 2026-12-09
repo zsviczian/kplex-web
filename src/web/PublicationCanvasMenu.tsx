@@ -5,7 +5,7 @@ import {compassControls, readerBrandControls, readerThemeControls} from "../lang
 import {FloatingLayer} from "../ui/components/FloatingLayer";
 import {PublicationGlyph, type PublicationControlIcon} from "./PublicationControl";
 
-type CanvasChoice = Readonly<{label: string; icon?: PublicationControlIcon; select: () => void}> & (
+type CanvasChoice = Readonly<{id?: string; label: string; icon?: PublicationControlIcon; select: () => void}> & (
   Readonly<{kind: "menuitem"; checked?: never}> | Readonly<{kind: "menuitemradio" | "menuitemcheckbox"; checked: boolean}>
 );
 type MenuLink = Readonly<{label: string; href: string}>;
@@ -86,8 +86,8 @@ export function PublicationCanvasMenu({anchor, point, choices, onDismiss, varian
       return <a key={choice.href} role="menuitem" ref={autofocus ? focusFirstLink : undefined}
         href={choice.href} target="_blank" rel="noopener noreferrer" onClick={closeMenu}>{choice.label}</a>;
     }
-    const {label, icon, kind, checked, select} = choice;
-    return <button key={label} type="button" role={kind} aria-checked={checked}
+    const {id, label, icon, kind, checked, select} = choice;
+    return <button key={id ?? label} type="button" role={kind} aria-checked={checked}
       autoFocus={autofocus} onClick={() => {closeMenu(); select();}}>
       <span className="kplex-publication-menu-check" aria-hidden="true">{checked ? "✓" : ""}</span>
       {icon && <PublicationGlyph icon={icon} />}{label}
