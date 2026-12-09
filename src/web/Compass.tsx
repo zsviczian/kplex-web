@@ -403,7 +403,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
       <ol ref={bottom ? historyList : undefined}>
         {locations.map(item => {
           const pinnedCanvas = "pinnedCanvas" in item ? item.pinnedCanvas : undefined;
-          const location = "id" in item ? item : elasticDestination(item.pinnedCanvas);
+          const location: PublicationLocation = "id" in item ? item : elasticDestination(item.pinnedCanvas);
           const node = pinnedCanvas ? undefined : publication.published.get(location.id);
           const style = node?.style, iconIndex = style?.icon ?? node?.trailIcon;
           const icon = iconIndex === undefined ? undefined : publication.manifest?.icons?.[iconIndex];
