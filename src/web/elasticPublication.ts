@@ -13,6 +13,24 @@ export type ReaderElasticCanvas = Readonly<{
   bounds: ViewRect;
 }>;
 
+export type PublicationPin = Readonly<{id: NodeId}> | Readonly<{pinnedCanvas: PublishedElasticCanvas}>;
+
+/** Restore the author's mixed pin order from validated node IDs and named canvas slots. */
+export function publicationPins(publication: Publication): PublicationPin[] {
+  const notes = publication.manifest?.pins ?? [];
+  const canvasPins = publication.manifest?.canvasPins ?? [];
+  const slots = new Map<number, PublishedElasticCanvas>();
+  for (const {id, position} of canvasPins) {
+    const pinned = publishedElasticCanvas(publication, id);
+    if (pinned) slots.set(position, pinned);
+  }
+  let note = 0;
+  return Array.from({length: notes.length + slots.size}, (_, position) => {
+    const pinnedCanvas = slots.get(position);
+    return pinnedCanvas ? {pinnedCanvas} : {id: nodeId(notes[note++])};
+  });
+}
+
 /** Resolve only a canvas explicitly included in this publication. */
 export function publishedElasticCanvas(publication: Publication, id: string | undefined): PublishedElasticCanvas | undefined {
   return id === undefined ? undefined : publication.manifest?.canvases?.find(canvas => canvas.id === id);

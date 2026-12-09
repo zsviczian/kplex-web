@@ -16,7 +16,7 @@ import {defaultPublicationCanvas, type PublicationCanvasSettings} from "../core/
 import {PublicationAddressMenu} from "./PublicationAddressMenu";
 import {PublicationBrand, publicationResourceLinks} from "./PublicationBrand";
 import {PublicationCanvasMenu} from "./PublicationCanvasMenu";
-import {PublicationControl} from "./PublicationControl";
+import {PublicationControl, PublicationGlyph} from "./PublicationControl";
 import {PublicationIcon} from "./PublicationIcon";
 import {usePublicationMotion} from "./publicationMotion";
 import {PublicationScrollStrip, stripScrollSelector} from "./PublicationScrollStrip";
@@ -26,7 +26,7 @@ import {lateralDockMinWidth, PublicationWorkspace} from "./PublicationWorkspace"
 import {publicationCardBounds, publicationEdgeRoute, publicationScene, type PublicationScrollOffsets, type PublicationStripBounds} from "./scene";
 import {readPublicationTheme, selectPublicationTheme} from "./theme";
 import type {PublicationThemeMode} from "../core/plex/publicationTheme";
-import {elasticPublicationWindow, preparePublishedElastic, publishedElasticCanvas, publishedElasticEntry} from "./elasticPublication";
+import {elasticPublicationWindow, preparePublishedElastic, publicationPins, publishedElasticCanvas, publishedElasticEntry, type PublicationPin} from "./elasticPublication";
 
 type Camera = ViewPoint & {scale: number};
 type Pointer = ViewPoint & {inStrip: boolean};
@@ -110,7 +110,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   const [themeFailed, setThemeFailed] = useState(false);
   const [systemMode, setSystemMode] = useState<PublicationThemeMode>("light");
   const exportedMode = publication.manifest?.colorMode;
-  const pins = publication.manifest?.pins;
+  const pins = useMemo(() => publicationPins(publication), [publication]);
   const authorMode = theme?.colorScheme === "dark" ? "dark" : theme?.colorScheme === "light" ? "light" : undefined;
   const themeChoice = exportedMode === "both" ? settings.theme : exportedMode ?? authorMode ?? "system";
   const colorMode = themeChoice === "system" ? systemMode : themeChoice;
@@ -354,10 +354,10 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   }
 
   /** Opening a named canvas retains the current thought if it belongs to that saved map. */
-  function openElasticCanvas(canvas: PublishedElasticCanvas) {
+  function elasticDestination(canvas: PublishedElasticCanvas): PublicationLocation {
     const id = canvas.cards.some(card => card.node === attention) ? attention : publishedElasticEntry(canvas);
-    navigation.activate({id, fragment: id === attention ? navigation.attention.fragment : undefined,
-      canvas: {view: "elastic", canvas: canvas.id}});
+    return {id, fragment: id === attention ? navigation.attention.fragment : undefined,
+      canvas: {view: "elastic", canvas: canvas.id}};
   }
 
   /** Return focus to the persistent header action when a Sidecar close button is removed. */
@@ -397,23 +397,27 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   }
 
   /** Pins and session history navigate through the same address as the canvas. */
-  function trail(locations: readonly PublicationLocation[], label: string, bottom = false) {
+  function trail(locations: readonly (PublicationLocation | PublicationPin)[], label: string, bottom = false) {
     return <nav className={`kplex-publication-trail ${bottom ? "kplex-publication-history" : "kplex-publication-pins"}`} aria-label={label}>
       <span>{label}</span>
       <ol ref={bottom ? historyList : undefined}>
-        {locations.map(location => {
-          const node = publication.published.get(location.id);
+        {locations.map(item => {
+          const pinnedCanvas = "pinnedCanvas" in item ? item.pinnedCanvas : undefined;
+          const location = "id" in item ? item : elasticDestination(item.pinnedCanvas);
+          const node = pinnedCanvas ? undefined : publication.published.get(location.id);
           const style = node?.style, iconIndex = style?.icon ?? node?.trailIcon;
           const icon = iconIndex === undefined ? undefined : publication.manifest?.icons?.[iconIndex];
-          return <li key={location.id}>
+          const current = pinnedCanvas ? namedCanvas?.id === pinnedCanvas.id : location.id === attention;
+          const title = pinnedCanvas?.title ?? publication.nodes.get(location.id)?.name;
+          return <li key={pinnedCanvas ? `canvas:${pinnedCanvas.id}` : location.id}>
             <a href={publicationAddress(page(), {...location, canvas: {...navigation.attention.canvas, ...location.canvas}}).href}
-              aria-current={location.id === attention ? "location" : undefined}
+              data-publication-canvas-pin={pinnedCanvas?.id} aria-current={current ? "location" : undefined}
               style={{backgroundColor: style?.fill, color: style?.color, "--kplex-publication-trail-border": style?.stroke} as CSSProperties}
               onClick={event => {
                 if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
                 event.preventDefault();
                 activateDocument(location);
-              }}>{icon && <PublicationIcon icon={icon} size={12} />}<span>{publication.nodes.get(location.id)?.name}</span></a>
+              }}>{pinnedCanvas ? <PublicationGlyph icon="network" /> : icon && <PublicationIcon icon={icon} size={12} />}<span>{title}</span></a>
           </li>;
         })}
       </ol>
@@ -636,7 +640,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
           }} />}
       </div>
       {resources && <PublicationTools publication={publication} resources={resources} page={page} searchFocus={searchFocus} onChoose={activateDocument} />}
-      {resources && pins?.length ? trail(pins.map(id => ({id: nodeId(id)})), compassControls.pins) : null}
+      {resources && pins.length ? trail(pins, compassControls.pins) : null}
     </header>
     {resources ? <PublicationWorkspace sidecarId={`sidecar-${captionId}`} sidecarOpen={sidecarOpen}
       dock={dock} canDockLaterally={canDockLaterally} onDock={dock => navigation.changeCanvas({dock})}
@@ -671,7 +675,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
         {label: compassControls.mindMap, kind: "menuitemradio", checked: view === "mindmap", select: () => navigation.changeCanvas({view: "mindmap"})},
         ...(publication.manifest?.canvases?.length ? [{label: compassControls.elastic,
           choices: publication.manifest.canvases.map(canvas => ({id: canvas.id, label: canvas.title, kind: "menuitemradio" as const,
-            checked: namedCanvas?.id === canvas.id, select: () => openElasticCanvas(canvas)})),
+            checked: namedCanvas?.id === canvas.id, select: () => activateDocument(elasticDestination(canvas))})),
         }] : []),
         {label: compassControls.crossLinks, kind: "menuitemcheckbox", checked: showCrossLinks, select: () => navigation.changeCanvas({crosslinks: !showCrossLinks})},
         ...(view === "compass" ? [{label: compassControls.showSiblings, kind: "menuitemcheckbox" as const, checked: showSiblings, select: toggleSiblings}] : []),

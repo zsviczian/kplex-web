@@ -93,7 +93,7 @@ const files = await Promise.all(packFiles.map(async ([path, text]) => {
 }));
 // The legacy flag tells existing exporters that the inline runtime carries the notices.
 const pack = await readRuntimePack({schema: 1, version: baseVersion, offlineFolder: true, colorModes: true, pins: true, licenseDialog: true,
-  canvasDefaults: true, elasticCanvases: true, files}, hash);
+  canvasDefaults: true, elasticCanvases: true, canvasPins: true, files}, hash);
 const packText = JSON.stringify(pack) + "\n";
 await Promise.all([
   writeFile(new URL(`kplex-web-runtime-${version}.json`, output), packText),
