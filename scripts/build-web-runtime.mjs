@@ -43,7 +43,7 @@ const offlineNotices = notices.flatMap(([name, content]) => [name, ...content.sp
 
 const sharedOptions = {
   absWorkingDir: rootPath,
-  bundle: true, platform: "browser", target: "es2021", minify: true, charset: "utf8", metafile: true, logLevel: "info",
+  bundle: true, platform: "browser", target: "es2021", jsx: "automatic", minify: true, charset: "utf8", metafile: true, logLevel: "info",
   define: {__KPLEX_CDN_CSS__: "undefined"},
   plugins: [compactLocalization(rootPath)],
 };
