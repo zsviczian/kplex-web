@@ -8,12 +8,14 @@ import {build} from "esbuild";
 const root = new URL("../", import.meta.url);
 const {relativeInput} = JSON.parse(await readFile(new URL("dist-web/build-input.json", root), "utf8"));
 const result = await build({stdin: {resolveDir: fileURLToPath(new URL(relativeInput, root)), contents: `
-  export {preparePublishedElastic, elasticPublicationWindow, publicationPins} from "./src/web/elasticPublication";
+  export {preparePublishedElastic, elasticPublicationWindow, publicationPins, initialPublishedElastic,
+    expandPublishedElastic, hidePublishedElastic, movePublishedElastic} from "./src/web/elasticPublication";
   export {publicationAddress, readPublicationAddress} from "./src/web/navigation";
   export {readPublication} from "./src/web/publication";
   export {publicationScene} from "./src/web/scene";
 `}, bundle: true, platform: "node", format: "esm", write: false});
-const {preparePublishedElastic, elasticPublicationWindow, publicationPins, publicationAddress, readPublicationAddress, readPublication, publicationScene} =
+const {preparePublishedElastic, elasticPublicationWindow, publicationPins, initialPublishedElastic,
+  expandPublishedElastic, hidePublishedElastic, movePublishedElastic, publicationAddress, readPublicationAddress, readPublication, publicationScene} =
   await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString("base64")}`);
 
 const entry = "10000000-0000-4000-8000-000000000001";
@@ -28,18 +30,51 @@ const publication = readPublication({version: 2, runtimeVersion: "0.7.0", id: "2
   nodes: [entry, neighbor, outside].map((id, index) => ({id, title: `Page ${index}`, kind: "url", url: `https://example.test/${index}`}))});
 
 test("published Elastic cards and their connectors keep authored geometry when attention changes", () => {
-  const elastic = preparePublishedElastic(publication.manifest.canvases[0]);
+  const elastic = preparePublishedElastic(publication.manifest.canvases[0], publication);
   for (const id of [entry, neighbor]) {
     const scene = publicationScene(publication, id, true, "elastic", undefined, false, undefined, elastic);
-    assert.deepEqual(scene.cardById.get("a").bounds, {x: 150, y: 100, width: 100, height: 40});
-    assert.deepEqual(scene.cardById.get("b").bounds, {x: 450, y: 100, width: 110, height: 44});
+    assert.deepEqual(scene.cardById.get("a").bounds, {x: 150, y: 100, width: 112, height: 28});
+    assert.deepEqual(scene.cardById.get("b").bounds, {x: 450, y: 100, width: 112, height: 28});
     assert.equal(scene.cards.find(card => card.center).node.id, id);
-    assert.equal(scene.edges[0].route.d, "M 200 100 L 395 100");
+    assert.equal(scene.edges[0].route.d, "M 206 100 L 394 100");
     assert.equal(scene.edges[0].endHead, "arrow");
     assert.equal(scene.edges[0].label, "Reviewed connection");
     assert.equal(scene.strips.size, 0);
     assert.equal(scene.cards[0].branch, undefined);
   }
+});
+
+test("reader edits move, hide and expand only the local document through reviewed relationships", () => {
+  const withRelations = readPublication({...publication.manifest, relations: [
+    {source: entry, target: neighbor, role: "child", relationType: 1, direction: null},
+    {source: entry, target: outside, role: "child", relationType: 1, direction: null},
+  ]});
+  const initial = initialPublishedElastic(canvas);
+  const moved = movePublishedElastic(initial, "b", {x: 545, y: -70});
+  const hidden = hidePublishedElastic(moved, "b");
+  assert.equal(preparePublishedElastic(canvas, withRelations, hidden).document.members.has("b"), false);
+  const restored = expandPublishedElastic(withRelations, hidden, "a");
+  const scene = publicationScene(withRelations, entry, true, "elastic", undefined, false, undefined,
+    preparePublishedElastic(canvas, withRelations, restored));
+  assert.deepEqual(restored.document.members.get("b").position, {x: 545, y: -70});
+  assert(scene.cards.some(card => card.node.id === outside));
+  assert(scene.edges.some(edge => edge.target === `reader-${outside}`));
+  assert.deepEqual(initial.document.members.get("b").position, {x: 450, y: 100});
+  assert.equal(initial.document.members.size, 2);
+});
+
+test("saved semantic cross-links follow the toggle and can become discovery connections", () => {
+  const withCrossLink = readPublication({...publication.manifest, relations: [
+    {source: entry, target: neighbor, role: "child", relationType: 1, direction: 1, definition: "Reviewed connection"},
+  ], canvases: [{...canvas, edges: [{...canvas.edges[0], role: "child", crossLink: true, style: {stroke: "#aabbcc"}}]}]});
+  const authored = withCrossLink.manifest.canvases[0];
+  const sceneFor = (edits, show) => publicationScene(withCrossLink, entry, true, "elastic", undefined, show, undefined,
+    preparePublishedElastic(authored, withCrossLink, edits));
+  const initial = initialPublishedElastic(authored);
+  assert.equal(sceneFor(initial, false).edges.length, 0);
+  assert.deepEqual(sceneFor(initial, true).edges.map(({crossLink, stroke}) => [crossLink, stroke]), [[true, "#aabbcc"]]);
+  const expanded = expandPublishedElastic(withCrossLink, hidePublishedElastic(initial, "b"), "a");
+  assert.deepEqual(sceneFor(expanded, false).edges.map(({source, target, crossLink}) => [source, target, crossLink]), [["a", "b", false]]);
 });
 
 test("hosted and offline public note links retain the named canvas only for its members", () => {

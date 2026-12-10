@@ -6,10 +6,12 @@ Sidecar from a static site or offline export. It has no dependency on the
 Obsidian runtime.
 
 When a publication includes named canvases, choose one under **Graph options →
-Elastic Canvas**. Published cards stay at their saved positions as you pan the
-canvas, zoom, and open notes in the Sidecar. Opening a note outside that canvas
-switches to Compass. Browser history can return to the named canvas, and links
-copied from a card retain its canvas in the address.
+Elastic Canvas**. Pan, zoom, or open a card in the Sidecar. Drag a card to move
+it, use **Show published connections** to bring connected public notes into
+view, or hide a card from its menu. **Reset canvas layout** restores the
+published layout. Reader changes stay in memory until the page closes or
+reloads. Opening another note from search or a note pin can take you back to
+Compass. Browser history can return to the named canvas.
 
 ## Build and validate
 

@@ -139,6 +139,7 @@ function graphRead(nodes: ReadonlyMap<string, GraphNodeView>, adjacency: Adjacen
     for (const rows of roles.values()) Object.freeze(rows.sort((a, b) => compare(a.node, b.node)));
   }
   const empty: readonly PlexViewRelation[] = Object.freeze([]);
+  const exact = new WeakMap<readonly PlexViewRelation[], ReadonlyMap<NodeId, readonly PlexViewRelation[]>>();
   return {
     coverage: "local", isCurrent: () => true, node: id => nodes.get(id) ?? null,
     scope: id => ({coverage: nodes.has(id) ? "local" : "unavailable", complete: nodes.has(id), prepared: nodes.has(id), pending: false}),
@@ -147,6 +148,22 @@ function graphRead(nodes: ReadonlyMap<string, GraphNodeView>, adjacency: Adjacen
       const rows = adjacency.get(id)?.get(role) ?? empty;
       const truncated = maximum !== undefined && rows.length > maximum;
       return {items: truncated ? rows.slice(0, maximum) : rows, coverage: "local", truncated};
+    },
+    relation(id, target, role) {
+      if (!nodes.has(id) || !nodes.has(target)) return {items: empty, coverage: "unavailable", truncated: false};
+      const rows = adjacency.get(id)?.get(role) ?? empty;
+      let byTarget = exact.get(rows);
+      if (!byTarget) {
+        const index = new Map<NodeId, PlexViewRelation[]>();
+        for (const row of rows) {
+          const matches = index.get(row.node.id) ?? [];
+          matches.push(row);
+          index.set(row.node.id, matches);
+        }
+        byTarget = index;
+        exact.set(rows, byTarget);
+      }
+      return {items: byTarget.get(target) ?? empty, coverage: "local", truncated: false};
     },
     evidence: () => ({coverage: "unavailable", value: null}), compare, corpus: {available: false, reason: "unsupported"},
   };

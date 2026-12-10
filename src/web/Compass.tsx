@@ -26,10 +26,15 @@ import {lateralDockMinWidth, PublicationWorkspace} from "./PublicationWorkspace"
 import {publicationCardBounds, publicationEdgeRoute, publicationScene, type PublicationScrollOffsets, type PublicationStripBounds} from "./scene";
 import {readPublicationTheme, selectPublicationTheme} from "./theme";
 import type {PublicationThemeMode} from "../core/plex/publicationTheme";
-import {elasticPublicationWindow, preparePublishedElastic, publicationPins, publishedElasticCanvas, publishedElasticEntry, type PublicationPin} from "./elasticPublication";
+import {elasticPublicationWindow, expandPublishedElastic, hidePublishedElastic, initialPublishedElastic, movePublishedElastic,
+  preparePublishedElastic, publicationPins, publishedElasticCanExpand, publishedElasticCanvas, publishedElasticEntry,
+  type PublicationPin, type ReaderElasticEdits} from "./elasticPublication";
+import {beginElasticDrag} from "./elasticDrag";
 
 type Camera = ViewPoint & {scale: number};
 type Pointer = ViewPoint & {inStrip: boolean};
+type ElasticDrag = {canvas: string; card: string; element: HTMLElement; pointer: number; origin: ViewPoint; start: ViewPoint; scale: number;
+  preview?: ReturnType<typeof beginElasticDrag>; delta?: ViewPoint};
 type HoverTarget = {occurrence: string; port?: string};
 const directionalKeys = {ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1]} as const;
 const shortcuts = {back: "Alt+ArrowLeft", forward: "Alt+ArrowRight", sidecar: "Alt+Shift+S"} as const;
@@ -63,19 +68,26 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   const navigation = usePublicationNavigation(publication, browser, id => {
     if (!spatialNavigation.current) motion.capture(id);
   });
-  const attention = navigation.attention.id;
   const settings: PublicationCanvasSettings = {...defaultPublicationCanvas,
     crosslinks: publication.manifest?.appearance?.showCrossLinks ?? defaultPublicationCanvas.crosslinks,
     ...publication.manifest?.canvasDefaults,
     ...navigation.attention.canvas};
   const {view, siblings: showSiblings, crosslinks: showCrossLinks, ontology: showOntology, sidecar: sidecarOpen} = settings;
   const namedCanvas = view === "elastic" ? publishedElasticCanvas(publication, settings.canvas) : undefined;
-  const elastic = useMemo(() => namedCanvas && preparePublishedElastic(namedCanvas), [namedCanvas]);
+  const [canvasEdits, setCanvasEdits] = useState<ReadonlyMap<string, ReaderElasticEdits>>(() => new Map());
+  const edits = namedCanvas && canvasEdits.get(namedCanvas.id);
+  const [localAttention, setLocalAttention] = useState<{canvas: string; base: NodeId; id: NodeId}>();
+  const elastic = useMemo(() => namedCanvas && preparePublishedElastic(namedCanvas, publication, edits), [namedCanvas, publication, edits]);
+  const elasticVisible = useMemo(() => new Set([...elastic?.document.members.values() ?? []].flatMap(({nodeId}) => nodeId === null ? [] : [nodeId])), [elastic]);
+  const savedAttention = navigation.attention.id;
+  const focused = localAttention?.canvas === namedCanvas?.id && localAttention?.base === savedAttention ? localAttention.id : savedAttention;
+  const attention = elastic && !elasticVisible.has(focused) ? elastic.document.members.get(elastic.entry)?.nodeId ?? savedAttention : focused;
   spatialNavigation.current = Boolean(elastic);
   const [canvasWindow, setCanvasWindow] = useState<{id: string; bounds: ViewRect}>();
   const currentCanvasWindow = useRef<typeof canvasWindow>(undefined);
   const renderedCanvas = useRef<typeof namedCanvas>(undefined);
   const renderedAttention = useRef<NodeId>(undefined);
+  const resetFit = useRef(false);
   const graphSize = useRef({width: 0, height: 0});
   const [mindMapState, setMindMapState] = useState<MindMapState>();
   const [hovered, setHovered] = useState<HoverTarget | null>(null);
@@ -96,12 +108,14 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   const camera = useRef<Camera>({x: 0, y: 0, scale: 1});
   const manuallyMoved = useRef(false);
   const pointerState = useRef<{points: Map<number, Pointer>; origin: Pointer | null; moved: boolean}>({points: new Map(), origin: null, moved: false});
+  const elasticDrag = useRef<ElasticDrag | undefined>(undefined);
   const focusCenter = useRef(false);
   const captionId = useId();
   const sidecarToggle = useRef<HTMLButtonElement>(null);
   const [searchFocus, focusSearch] = useState(0);
   const [addressMenu, setAddressMenu] = useState<{id: NodeId; anchor: HTMLElement} | null>(null);
   const [canvasMenu, setCanvasMenu] = useState<{anchor: HTMLElement; point?: ViewPoint} | null>(null);
+  const [cardMenu, setCardMenu] = useState<{anchor: HTMLElement; card: string} | null>(null);
   const [themeMenu, setThemeMenu] = useState<HTMLButtonElement | null>(null);
   const [addressCopied, setAddressCopied] = useState(false);
   const readerKey = useRef<(event: KeyboardEvent) => void>(() => {});
@@ -180,7 +194,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
       if (!event.repeat) toggleSidecar();
     } else if (!event.shiftKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
       event.preventDefault();
-      if (!event.repeat) navigation.move(event.key === "ArrowLeft" ? -1 : 1);
+      if (!event.repeat) moveHistory(event.key === "ArrowLeft" ? -1 : 1);
     }
   };
   useEffect(() => {
@@ -307,8 +321,9 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     const element = viewport.current;
     if (!element) return;
     graphSize.current = {width: element.clientWidth, height: element.clientHeight};
-    if (!elastic || renderedCanvas.current !== namedCanvas) fit();
+    if (!elastic || renderedCanvas.current !== namedCanvas || resetFit.current) fit();
     else if (renderedAttention.current !== attention) revealElasticCard(entry.bounds);
+    resetFit.current = false;
     renderedCanvas.current = namedCanvas;
     renderedAttention.current = attention;
     if (elastic) motion.cancel();
@@ -348,8 +363,47 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     };
   }, [publication, attention, view, showSiblings, mindMapState, childColumnLimit, elastic]);
 
+  useLayoutEffect(() => () => {
+    elasticDrag.current?.preview?.dispose();
+    elasticDrag.current = undefined;
+  }, [namedCanvas]);
+
+  /** One local document per named canvas, scoped to this reader mount. */
+  function editElastic(change: (current: ReaderElasticEdits) => ReaderElasticEdits) {
+    if (!namedCanvas) return;
+    setCanvasEdits(previous => {
+      const current = previous.get(namedCanvas.id) ?? initialPublishedElastic(namedCanvas);
+      const next = change(current);
+      return next === current ? previous : new Map(previous).set(namedCanvas.id, next);
+    });
+  }
+
+  /** Restore the published positions and original membership together. */
+  function resetElastic() {
+    if (!namedCanvas) return;
+    resetFit.current = true;
+    setLocalAttention(undefined);
+    setCanvasEdits(previous => {
+      const next = new Map(previous);
+      next.delete(namedCanvas.id);
+      return next;
+    });
+  }
+
+  function moveHistory(delta: -1 | 1) {
+    setLocalAttention(undefined);
+    navigation.move(delta);
+  }
+
   function activate(id: NodeId, fromKeyboard: boolean) {
     const canvas = publication.published.get(id)?.url ? {sidecar: true} : undefined;
+    if (namedCanvas && !namedCanvas.cards.some(card => card.node === id) && elasticVisible.has(id)) {
+      setLocalAttention({canvas: namedCanvas.id, base: savedAttention, id});
+      if (canvas) navigation.changeCanvas(canvas);
+      focusCenter.current = fromKeyboard;
+      return;
+    }
+    setLocalAttention(undefined);
     if (navigation.activate({id, canvas}) && id !== attention) focusCenter.current = fromKeyboard;
   }
 
@@ -368,6 +422,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
 
   /** Follow document or SVG links without changing the owning reader session. */
   function activateDocument(location: PublicationLocation) {
+    setLocalAttention(undefined);
     navigation.activate(location);
   }
 
@@ -382,14 +437,24 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   }
 
   function showAddressMenu(id: NodeId, anchor: HTMLElement): void {
+    setCardMenu(null);
     setCanvasMenu(null);
     setThemeMenu(null);
     setAddressCopied(false);
     setAddressMenu({id, anchor});
   }
 
+  /** Card actions are reachable by touch, keyboard and the usual context-menu gesture. */
+  function showCardMenu(card: string, anchor: HTMLElement) {
+    setAddressMenu(null);
+    setCanvasMenu(null);
+    setThemeMenu(null);
+    setCardMenu({anchor, card});
+  }
+
   /** Canvas and node menus are mutually exclusive. Retain the real trigger for keyboard focus. */
   function showCanvasMenu(anchor: HTMLElement, point?: ViewPoint) {
+    setCardMenu(null);
     setAddressMenu(null);
     setThemeMenu(null);
     hover.current?.clear();
@@ -403,7 +468,9 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
       <ol ref={bottom ? historyList : undefined}>
         {locations.map(item => {
           const pinnedCanvas = "pinnedCanvas" in item ? item.pinnedCanvas : undefined;
-          const location: PublicationLocation = "id" in item ? item : elasticDestination(item.pinnedCanvas);
+          const location: PublicationLocation = "id" in item
+            ? !bottom && namedCanvas ? {...item, canvas: {view: "compass"}} : item
+            : elasticDestination(item.pinnedCanvas);
           const node = pinnedCanvas ? undefined : publication.published.get(location.id);
           const style = node?.style, iconIndex = style?.icon ?? node?.trailIcon;
           const icon = iconIndex === undefined ? undefined : publication.manifest?.icons?.[iconIndex];
@@ -473,15 +540,25 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     if (event.button !== 0) return;
     if (canvasMenu) setCanvasMenu(null);
     if (addressMenu) setAddressMenu(null);
+    if (cardMenu) setCardMenu(null);
     const state = pointerState.current;
     if (!state.points.size) state.moved = false;
+    const target = event.target as Element;
+    if (target.closest("[data-publication-card-controls]")) return;
     const inStrip = withinStrip(event, event.currentTarget);
     if (inStrip && event.pointerType !== "touch") return;
     if (state.points.size >= 2) return;
     const point = {...position(event.currentTarget, event.clientX, event.clientY), inStrip};
-    if (state.points.size === 0) state.origin = point;
+    if (state.points.size === 0) {
+      state.origin = point;
+      const element = namedCanvas && target.closest<HTMLElement>("[data-publication-occurrence]");
+      const card = element && scene.cardById.get(element.dataset.publicationOccurrence ?? "");
+      if (namedCanvas && element && card) elasticDrag.current = {canvas: namedCanvas.id, card: card.id, element,
+        pointer: event.pointerId, origin: point, start: card.bounds, scale: camera.current.scale};
+    }
     state.points.set(event.pointerId, point);
     if (event.pointerType === "touch" && state.points.size === 2) {
+      finishCardDrag(false);
       state.moved = true;
       event.preventDefault();
       for (const id of state.points.keys()) capturePointer(event.currentTarget, id);
@@ -504,6 +581,20 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     state.points.set(event.pointerId, point);
     const [nextFirst, nextSecond] = state.points.values();
     const next = gesture(nextFirst, nextSecond);
+    const drag = elasticDrag.current;
+    if (drag?.pointer === event.pointerId && !nextSecond) {
+      const x = point.x - drag.origin.x, y = point.y - drag.origin.y;
+      if (!drag.delta && Math.hypot(x, y) < 5) return;
+      if (!drag.delta) {
+        state.moved = true;
+        capturePointer(event.currentTarget, event.pointerId);
+        drag.preview = beginElasticDrag(event.currentTarget, drag.element, scene, drag.card);
+        hover.current?.clear();
+      }
+      drag.delta = {x: x / drag.scale, y: y / drag.scale};
+      drag.preview?.move(drag.delta);
+      return;
+    }
     if (!nextSecond && current.inStrip && !state.moved) return;
     if (!state.moved && !nextSecond && state.origin && Math.hypot(point.x - state.origin.x, point.y - state.origin.y) < 5) return;
     if (!state.moved) {
@@ -515,9 +606,22 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
 
   function onPointerEnd(event: ReactPointerEvent<HTMLDivElement>) {
     pointerState.current.points.delete(event.pointerId);
+    if (elasticDrag.current?.pointer === event.pointerId) finishCardDrag(event.type === "pointerup");
+  }
+
+  /** Clear both captured preview and pointer state on cancellation, pinch or a completed move. */
+  function finishCardDrag(commit: boolean) {
+    const drag = elasticDrag.current;
+    elasticDrag.current = undefined;
+    drag?.preview?.dispose();
+    const delta = drag?.delta;
+    if (commit && drag && delta && drag.canvas === namedCanvas?.id) {
+      editElastic(edits => movePublishedElastic(edits, drag.card, {x: drag.start.x + delta.x, y: drag.start.y + delta.y}));
+    }
   }
 
   const body = publication.body(attention);
+  const menuCard = cardMenu && scene.cardById.get(cardMenu.card);
   const toggleSiblings = () => navigation.changeCanvas({siblings: !showSiblings});
   const siblingsControl = <PublicationControl icon="network" label={compassControls.showSiblings} data-publication-siblings-toggle
     title={showSiblings ? compassControls.hideSiblings : compassControls.showSiblings} aria-pressed={showSiblings} onClick={toggleSiblings} />;
@@ -535,31 +639,44 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     const icons = publication.manifest?.icons;
     const icon = card.style?.icon != null ? icons?.[card.style.icon] : undefined;
     return <Fragment key={`${card.id}:${card.node.id}`}><PlexNodeCard bounds={bounds} semanticRole={card.role}
-      className={emphasis(highlightedCards.has(card.id)).trim()}
+      className={[emphasis(highlightedCards.has(card.id)).trim(), elastic ? "is-spatial-card" : "",
+        elastic && card.center ? "is-selected" : "",
+        elastic && !elastic.presentation.alwaysShowGates ? "has-contextual-gates" : ""].filter(Boolean).join(" ")}
       data-publication-node={card.node.id} data-publication-occurrence={card.id} data-publication-center={card.center || undefined}
       role="button" tabIndex={0} aria-label={card.node.name} aria-current={card.center || undefined}
       style={{fontSize: card.fontSize, backgroundColor: card.style?.fill, borderColor: card.style?.stroke, color: card.style?.color,
+        ...(elastic ? {borderRadius: card.radius, borderWidth: card.style.strokeWidth} : {}),
         "--kplex-gate-size": `${card.gateSize}px`, "--kplex-gate-fill": card.style?.gate} as CSSProperties}
       onClick={/** Activate the painted thought in this reader. */ event => activate(card.node.id, event.detail === 0)}
       onContextMenu={event => {
-        if (!resources) return;
+        if (!resources && !elastic) return;
         event.preventDefault();
-        showAddressMenu(card.node.id, event.currentTarget);
+        if (elastic) showCardMenu(card.id, event.currentTarget);
+        else showAddressMenu(card.node.id, event.currentTarget);
       }}
       onKeyDown={/** Keep keyboard activation equivalent to a primary click. */ event => {
-        if (resources && (event.key === "ContextMenu" || event.shiftKey && event.key === "F10")) {
+        if ((resources || elastic) && (event.key === "ContextMenu" || event.shiftKey && event.key === "F10")) {
           event.preventDefault();
-          showAddressMenu(card.node.id, event.currentTarget);
+          if (elastic) showCardMenu(card.id, event.currentTarget);
+          else showAddressMenu(card.node.id, event.currentTarget);
         } else if (event.key === "Enter" || event.key === " ") {event.preventDefault(); activate(card.node.id, true);}
       }}>
       <PlexNodeLabel wrap={scene.wrap}>
         {icon && <PublicationIcon icon={icon} size={card.center ? 18 : card.role === "sibling" ? 9 : 13} className="kplex-publication-node-icon" />}
-        <PlexNodeText label={card.node.name} maximum={card.node.maxLabelLength} center={card.center} />
+        <PlexNodeText label={card.node.name} maximum={elastic ? card.style.maxLabelLength ?? card.node.maxLabelLength : card.node.maxLabelLength} center={card.center} />
       </PlexNodeLabel>
       {card.gates.map(/** Gates describe this card's published incidence. */ ({side, count}) =>
         <PlexGate key={side} side={side} connected={count > 0} count={count ? String(count) : null}
           highlighted={highlightedEdges.size > 0 && hovered?.occurrence === card.id && hovered.port === side} aria-hidden="true" />)}
     </PlexNodeCard>
+    {elastic && <div className="kplex-publication-card-controls" data-publication-card-controls
+      style={{left: bounds.x + bounds.width / 2 - 12, top: bounds.y + bounds.height / 2 - 10}}>
+      {publishedElasticCanExpand(publication, elasticVisible, card.node.id) &&
+        <PublicationControl icon="plus" data-publication-expand-card={card.id} label={compassControls.elasticAddNeighbors}
+          onClick={() => editElastic(current => expandPublishedElastic(publication, current, card.id))} />}
+      <PublicationControl icon="ellipsis" label={compassControls.elasticCardActions} aria-haspopup="menu" aria-expanded={cardMenu?.card === card.id}
+        onClick={event => showCardMenu(card.id, event.currentTarget)} />
+    </div>}
     {card.branch?.canExpand && <button type="button" className="kplex-publication-branch" aria-expanded={card.branch.expanded}
       aria-label={`${card.branch.expanded ? compassControls.collapseBranch : compassControls.expandBranch} · ${card.node.name}`}
       style={{left: bounds.x + 16, top: bounds.y + bounds.height / 2 + 3}}
@@ -590,6 +707,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
           {routes.map(({edge, route}) => {
             const {id, source, target, label, stroke, strokeWidth, startHead, endHead} = edge;
             return <g key={id} className={`kplex-edge${emphasis(highlightedEdges.has(id))}`} data-publication-source={source} data-publication-target={target}
+              data-publication-elastic-edge={elastic ? id : undefined}
               data-publication-crosslink={edge.crossLink || undefined}>
               <PlexConnectorStroke d={route.d} stroke={stroke ?? "var(--kplex-publication-link)"} strokeWidth={strokeWidth ?? 1.2}
                 markerStart={plexMarker(startHead, markerPrefix)} markerEnd={plexMarker(endHead, markerPrefix)} />
@@ -624,9 +742,9 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
         {namedCanvas && <span className="kplex-publication-canvas-name" title={namedCanvas.title}>{namedCanvas.title}</span>}
       </div>
       <div className="kplex-publication-controls">
-        <PublicationControl icon="arrow-left" label={compassControls.back} onClick={() => navigation.move(-1)} disabled={!navigation.canGoBack}
+        <PublicationControl icon="arrow-left" label={compassControls.back} onClick={() => moveHistory(-1)} disabled={!navigation.canGoBack}
           aria-keyshortcuts={shortcuts.back} title={compassControls.backTooltip} />
-        <PublicationControl icon="arrow-right" label={compassControls.forward} onClick={() => navigation.move(1)} disabled={!navigation.canGoForward}
+        <PublicationControl icon="arrow-right" label={compassControls.forward} onClick={() => moveHistory(1)} disabled={!navigation.canGoForward}
           aria-keyshortcuts={shortcuts.forward} title={compassControls.forwardTooltip} />
         {resources ? <PublicationControl ref={sidecarToggle} icon={dockIcons[dock]} label={sidecarOpen ? compassControls.hideSidecar : compassControls.showSidecar}
           aria-expanded={sidecarOpen} aria-controls={`sidecar-${captionId}`}
@@ -636,6 +754,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
           aria-haspopup="menu" aria-expanded={Boolean(themeMenu)} onClick={event => {
             setCanvasMenu(null);
             setAddressMenu(null);
+            setCardMenu(null);
             setThemeMenu(themeMenu ? null : event.currentTarget);
           }} />}
       </div>
@@ -657,7 +776,8 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
       </div>}
       renderSidecar={/** Keep the same document instance when layout alone changes. */ (dock, switchDock) =>
         <PublicationSidecar publication={publication} resources={resources} id={`sidecar-${captionId}`} contentScope={`${markerPrefix}-document`}
-          location={navigation.attention} colorMode={colorMode} onClose={closeSidecar} onNavigate={activateDocument} dock={dock} onSwitchDock={switchDock} />}
+          location={savedAttention === attention ? navigation.attention : {id: attention, canvas: navigation.attention.canvas}}
+          colorMode={colorMode} onClose={closeSidecar} onNavigate={activateDocument} dock={dock} onSwitchDock={switchDock} />}
     /> : <>
       {canvas}
       <section className="kplex-publication-note" aria-labelledby={captionId} aria-live="polite">
@@ -678,6 +798,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
             checked: namedCanvas?.id === canvas.id, select: () => activateDocument(elasticDestination(canvas))})),
         }] : []),
         {label: compassControls.crossLinks, kind: "menuitemcheckbox", checked: showCrossLinks, select: () => navigation.changeCanvas({crosslinks: !showCrossLinks})},
+        ...(edits ? [{label: compassControls.elasticReset, kind: "menuitem" as const, select: resetElastic}] : []),
         ...(view === "compass" ? [{label: compassControls.showSiblings, kind: "menuitemcheckbox" as const, checked: showSiblings, select: toggleSiblings}] : []),
         {label: compassControls.linkOntology, kind: "menuitemcheckbox", checked: showOntology, select: () => navigation.changeCanvas({ontology: !showOntology})},
         ...(resources ? [{label: compassControls.sidecar, choices: [
@@ -692,6 +813,21 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
           checked: themeChoice === theme, select: () => navigation.changeCanvas({theme}),
         }))}] : []),
         {label: compassControls.about, choices: publicationResourceLinks},
+      ]} />}
+    {cardMenu && menuCard && <PublicationCanvasMenu anchor={cardMenu.anchor} onDismiss={() => setCardMenu(null)}
+      choices={[
+        ...(publishedElasticCanExpand(publication, elasticVisible, menuCard.node.id) ? [{
+          label: compassControls.elasticAddNeighbors, kind: "menuitem" as const,
+          select: () => editElastic(current => expandPublishedElastic(publication, current, menuCard.id)),
+        }] : []),
+        ...(elasticVisible.size > 1 ? [{
+          label: compassControls.elasticHideCard, kind: "menuitem" as const, select: () => {
+            viewport.current?.focus({preventScroll: true});
+            editElastic(current => hidePublishedElastic(current, menuCard.id));
+          },
+        }] : []),
+        ...(resources ? [{label: compassControls.copyAddress, kind: "menuitem" as const,
+          select: () => showAddressMenu(menuCard.node.id, cardMenu.anchor)}] : []),
       ]} />}
     {resources && addressMenu && copyLocation && <PublicationAddressMenu key={addressMenu.id} anchor={addressMenu.anchor}
       address={publicationAddress(page(), copyLocation).href}
