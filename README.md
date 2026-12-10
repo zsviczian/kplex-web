@@ -7,7 +7,9 @@ Obsidian runtime.
 
 When a publication includes named canvases, choose one under **Graph options →
 Elastic Canvas**. Pan, zoom, or open a card in the Sidecar. Drag a card to move
-it, use **Show published connections** to bring connected public notes into
+it on its own. Shift-drag also moves directly connected cards. Hold Ctrl
+(Command on Mac) and Shift while dragging to move cards up to two connections
+away. Use **Show published connections** to bring connected public notes into
 view, or hide a card from its menu. **Reset canvas layout** restores the
 published layout. Reader changes stay in memory until the page closes or
 reloads. Opening another note from search or a note pin can take you back to

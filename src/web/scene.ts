@@ -177,7 +177,8 @@ export function publicationScene(publication: Publication, attention: NodeId, re
       startHead: style?.startHead ?? ((style?.arrowStart ?? (direction === LinkDirection.FROM || direction === LinkDirection.BOTH)) ? "arrow" : undefined),
       endHead: style?.endHead ?? ((style?.arrowEnd ?? (direction === LinkDirection.TO || direction === LinkDirection.BOTH)) ? "arrow" : undefined)}];
   });
-  return {cards, cardById, edges, strips, wrap: typography.wrapNodeLabels, truncated: projection.truncated || crossLinksLimited, projection};
+  return {cards, cardById, edges, strips, wrap: typography.wrapNodeLabels, truncated: projection.truncated || crossLinksLimited, projection,
+    elasticDocument};
 }
 
 type Scene = ReturnType<typeof publicationScene>;

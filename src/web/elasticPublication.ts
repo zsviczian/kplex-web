@@ -133,9 +133,9 @@ export function expandPublishedElastic(publication: Publication, edits: ReaderEl
   return {document: {...document, seeds: new Set(document.members.keys())}, hidden};
 }
 
-/** A completed drag changes only its card's world position. */
-export function movePublishedElastic(edits: ReaderElasticEdits, card: string, position: ViewPoint): ReaderElasticEdits {
-  const document = moveElasticMembers(edits.document, new Map([[card, position]]));
+/** Commit the captured movement as one reader-local edit. */
+export function movePublishedElastic(edits: ReaderElasticEdits, positions: ReadonlyMap<string, ViewPoint>): ReaderElasticEdits {
+  const document = moveElasticMembers(edits.document, positions);
   return document === edits.document ? edits : {...edits, document};
 }
 

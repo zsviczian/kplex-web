@@ -30,10 +30,12 @@ import {elasticPublicationWindow, expandPublishedElastic, hidePublishedElastic, 
   preparePublishedElastic, publicationPins, publishedElasticCanExpand, publishedElasticCanvas, publishedElasticEntry,
   type PublicationPin, type ReaderElasticEdits} from "./elasticPublication";
 import {beginElasticDrag} from "./elasticDrag";
+import {elasticMovementPositions, planElasticMovement, type ElasticMovementDepth, type ElasticMovementItem} from "../core/plex/views/elastic/document";
 
 type Camera = ViewPoint & {scale: number};
 type Pointer = ViewPoint & {inStrip: boolean};
-type ElasticDrag = {canvas: string; card: string; element: HTMLElement; pointer: number; origin: ViewPoint; start: ViewPoint; scale: number;
+type ElasticDrag = {canvas: string; card: string; pointer: number; origin: ViewPoint; scale: number; depth: ElasticMovementDepth;
+  edits: ReaderElasticEdits | undefined; plan?: readonly ElasticMovementItem[];
   preview?: ReturnType<typeof beginElasticDrag>; delta?: ViewPoint};
 type HoverTarget = {occurrence: string; port?: string};
 const directionalKeys = {ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1]} as const;
@@ -369,11 +371,12 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   }, [namedCanvas]);
 
   /** One local document per named canvas, scoped to this reader mount. */
-  function editElastic(change: (current: ReaderElasticEdits) => ReaderElasticEdits) {
+  function editElastic(change: (current: ReaderElasticEdits, existing?: ReaderElasticEdits) => ReaderElasticEdits) {
     if (!namedCanvas) return;
     setCanvasEdits(previous => {
-      const current = previous.get(namedCanvas.id) ?? initialPublishedElastic(namedCanvas);
-      const next = change(current);
+      const existing = previous.get(namedCanvas.id);
+      const current = existing ?? initialPublishedElastic(namedCanvas);
+      const next = change(current, existing);
       return next === current ? previous : new Map(previous).set(namedCanvas.id, next);
     });
   }
@@ -553,8 +556,9 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
       state.origin = point;
       const element = namedCanvas && target.closest<HTMLElement>("[data-publication-occurrence]");
       const card = element && scene.cardById.get(element.dataset.publicationOccurrence ?? "");
-      if (namedCanvas && element && card) elasticDrag.current = {canvas: namedCanvas.id, card: card.id, element,
-        pointer: event.pointerId, origin: point, start: card.bounds, scale: camera.current.scale};
+      const depth = event.pointerType !== "touch" && event.shiftKey ? event.ctrlKey || event.metaKey ? 2 : 1 : 0;
+      if (namedCanvas && card) elasticDrag.current = {canvas: namedCanvas.id, card: card.id, edits, depth,
+        pointer: event.pointerId, origin: point, scale: camera.current.scale};
     }
     state.points.set(event.pointerId, point);
     if (event.pointerType === "touch" && state.points.size === 2) {
@@ -588,7 +592,13 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
       if (!drag.delta) {
         state.moved = true;
         capturePointer(event.currentTarget, event.pointerId);
-        drag.preview = beginElasticDrag(event.currentTarget, drag.element, scene, drag.card);
+        if (scene.elasticDocument && drag.edits === edits) {
+          drag.plan = planElasticMovement(scene.elasticDocument, drag.card, drag.depth, 1, drag.depth === 0 ? undefined : {
+            projected: scene.projection.edges.filter(edge => edge.kind === "semantic"),
+            presents: id => elasticVisible.has(id),
+          });
+          drag.preview = beginElasticDrag(event.currentTarget, scene, drag.plan);
+        }
         hover.current?.clear();
       }
       drag.delta = {x: x / drag.scale, y: y / drag.scale};
@@ -614,9 +624,9 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     const drag = elasticDrag.current;
     elasticDrag.current = undefined;
     drag?.preview?.dispose();
-    const delta = drag?.delta;
-    if (commit && drag && delta && drag.canvas === namedCanvas?.id) {
-      editElastic(edits => movePublishedElastic(edits, drag.card, {x: drag.start.x + delta.x, y: drag.start.y + delta.y}));
+    if (commit && drag?.delta && drag.plan?.length && drag.canvas === namedCanvas?.id) {
+      const positions = elasticMovementPositions(drag.plan, drag.delta);
+      editElastic((current, existing) => existing === drag.edits ? movePublishedElastic(current, positions) : current);
     }
   }
 

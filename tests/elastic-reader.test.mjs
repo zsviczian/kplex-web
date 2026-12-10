@@ -50,7 +50,7 @@ test("reader edits move, hide and expand only the local document through reviewe
     {source: entry, target: outside, role: "child", relationType: 1, direction: null},
   ]});
   const initial = initialPublishedElastic(canvas);
-  const moved = movePublishedElastic(initial, "b", {x: 545, y: -70});
+  const moved = movePublishedElastic(initial, new Map([["b", {x: 545, y: -70}]]));
   const hidden = hidePublishedElastic(moved, "b");
   assert.equal(preparePublishedElastic(canvas, withRelations, hidden).document.members.has("b"), false);
   const restored = expandPublishedElastic(withRelations, hidden, "a");
