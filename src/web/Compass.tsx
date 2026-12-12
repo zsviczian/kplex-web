@@ -9,6 +9,7 @@ import type {MindMapState} from "../core/plex/views/mindmap/state";
 import {compassControls, readerThemeControls} from "../lang/webPublication";
 import {bindHoverHighlight, HoverHighlight} from "../ui/components/hoverHighlight";
 import {PlexArrowMarkers, PlexConnectorLabel, PlexConnectorStroke, PlexGate, PlexNodeCard, PlexNodeLabel, PlexNodeText, plexMarker} from "../ui/features/PlexPaint";
+import {sanitizePublicationContent} from "../ui/features/publicationContent";
 import {shortPublicationId, type Publication} from "./publication";
 import type {PublicationResources} from "./resources";
 import {publicationAddress, type PublicationLocation, usePublicationNavigation} from "./navigation";
@@ -34,6 +35,18 @@ import {elasticMovementPositions, planElasticMovement, type ElasticMovementDepth
 
 type Camera = ViewPoint & {scale: number};
 type Pointer = ViewPoint & {inStrip: boolean};
+
+/** Canvas text has no file or resource authority in the reader. */
+function CanvasTextContent({html}: {html: string}) {
+  const content = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const root = content.current;
+    if (root) root.replaceChildren(sanitizePublicationContent(html, root.ownerDocument, {
+      nodeIds: new Set(), assetPaths: new Set(), allowExternalLinks: false,
+    }));
+  }, [html]);
+  return <div ref={content} className="kplex-elastic-text-content kplex-publication-prose" data-publication-text-content tabIndex={0} />;
+}
 type ElasticDrag = {canvas: string; card: string; pointer: number; origin: ViewPoint; scale: number; depth: ElasticMovementDepth;
   edits: ReaderElasticEdits | undefined; plan?: readonly ElasticMovementItem[];
   preview?: ReturnType<typeof beginElasticDrag>; delta?: ViewPoint};
@@ -76,6 +89,8 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     ...navigation.attention.canvas};
   const {view, siblings: showSiblings, crosslinks: showCrossLinks, ontology: showOntology, sidecar: sidecarOpen} = settings;
   const namedCanvas = view === "elastic" ? publishedElasticCanvas(publication, settings.canvas) : undefined;
+  const canvasTexts = useMemo(() => new Map(namedCanvas?.cards.flatMap(card =>
+    card.html === undefined ? [] : [[card.id, card.html] as const])), [namedCanvas]);
   const [canvasEdits, setCanvasEdits] = useState<ReadonlyMap<string, ReaderElasticEdits>>(() => new Map());
   const edits = namedCanvas && canvasEdits.get(namedCanvas.id);
   const [localAttention, setLocalAttention] = useState<{canvas: string; base: NodeId; id: NodeId}>();
@@ -335,7 +350,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
       focusCenter.current = false;
     }
     const onWheel = (event: WheelEvent) => {
-      if (withinStrip(event, element)) return;
+      if (withinStrip(event, element) || event.target instanceof Element && event.target.closest("[data-publication-text-content]")) return;
       event.preventDefault();
       const anchor = position(element, event.clientX, event.clientY);
       const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? element.clientHeight : 1);
@@ -412,7 +427,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
 
   /** Opening a named canvas retains the current thought if it belongs to that saved map. */
   function elasticDestination(canvas: PublishedElasticCanvas): PublicationLocation {
-    const id = canvas.cards.some(card => card.node === attention) ? attention : publishedElasticEntry(canvas);
+    const id = canvas.cards.some(card => card.node === attention) ? attention : publishedElasticEntry(canvas, publication.entry);
     return {id, fragment: id === attention ? navigation.attention.fragment : undefined,
       canvas: {view: "elastic", canvas: canvas.id}};
   }
@@ -548,7 +563,8 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     if (!state.points.size) state.moved = false;
     const target = event.target as Element;
     if (target.closest("[data-publication-card-controls]")) return;
-    const inStrip = withinStrip(event, event.currentTarget);
+    const textScroll = target.closest("[data-publication-text-content]");
+    const inStrip = withinStrip(event, event.currentTarget) || Boolean(textScroll && event.pointerType === "touch");
     if (inStrip && event.pointerType !== "touch") return;
     if (state.points.size >= 2) return;
     const point = {...position(event.currentTarget, event.clientX, event.clientY), inStrip};
@@ -557,7 +573,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
       const element = namedCanvas && target.closest<HTMLElement>("[data-publication-occurrence]");
       const card = element && scene.cardById.get(element.dataset.publicationOccurrence ?? "");
       const depth = event.pointerType !== "touch" && event.shiftKey ? event.ctrlKey || event.metaKey ? 2 : 1 : 0;
-      if (namedCanvas && card) elasticDrag.current = {canvas: namedCanvas.id, card: card.id, edits, depth,
+      if (namedCanvas && card && !(textScroll && event.pointerType === "touch")) elasticDrag.current = {canvas: namedCanvas.id, card: card.id, edits, depth,
         pointer: event.pointerId, origin: point, scale: camera.current.scale};
     }
     state.points.set(event.pointerId, point);
@@ -632,6 +648,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
 
   const body = publication.body(attention);
   const menuCard = cardMenu && scene.cardById.get(cardMenu.card);
+  const menuNode = menuCard ? menuCard.node?.id : undefined;
   const toggleSiblings = () => navigation.changeCanvas({siblings: !showSiblings});
   const siblingsControl = <PublicationControl icon="network" label={compassControls.showSiblings} data-publication-siblings-toggle
     title={showSiblings ? compassControls.hideSiblings : compassControls.showSiblings} aria-pressed={showSiblings} onClick={toggleSiblings} />;
@@ -646,34 +663,47 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   /** Paint the same card in world coordinates or relative to its scroll content. */
   function renderCard(card: typeof scene.cards[number], panel?: PublicationStripBounds) {
     const bounds = panel ? {...card.bounds, x: card.bounds.x - panel.x, y: card.bounds.y - panel.contentTop} : card.bounds;
+    const node = card.node;
+    if (!node) return <PlexNodeCard key={card.id} bounds={bounds} semanticRole={card.role}
+      className="kplex-elastic-text-card is-spatial-card" data-publication-occurrence={card.id}
+      data-publication-center={card.center || undefined} role="group" aria-label={compassControls.elasticTextCard} tabIndex={0}
+      onContextMenu={event => {event.preventDefault(); showCardMenu(card.id, event.currentTarget);}}>
+      <header className="kplex-elastic-text-header">
+        <span>{compassControls.elasticTextCard}</span>
+        <PublicationControl icon="ellipsis" label={compassControls.elasticCardActions} aria-haspopup="menu"
+          aria-expanded={cardMenu?.card === card.id} data-publication-card-controls
+          onClick={event => showCardMenu(card.id, event.currentTarget)} />
+      </header>
+      <CanvasTextContent html={canvasTexts.get(card.id) ?? ""} />
+    </PlexNodeCard>;
     const icons = publication.manifest?.icons;
     const icon = card.style?.icon != null ? icons?.[card.style.icon] : undefined;
-    return <Fragment key={`${card.id}:${card.node.id}`}><PlexNodeCard bounds={bounds} semanticRole={card.role}
+    return <Fragment key={`${card.id}:${node.id}`}><PlexNodeCard bounds={bounds} semanticRole={card.role}
       className={[emphasis(highlightedCards.has(card.id)).trim(), elastic ? "is-spatial-card" : "",
         elastic && card.center ? "is-selected" : "",
         elastic && !elastic.presentation.alwaysShowGates ? "has-contextual-gates" : ""].filter(Boolean).join(" ")}
-      data-publication-node={card.node.id} data-publication-occurrence={card.id} data-publication-center={card.center || undefined}
-      role="button" tabIndex={0} aria-label={card.node.name} aria-current={card.center || undefined}
+      data-publication-node={node.id} data-publication-occurrence={card.id} data-publication-center={card.center || undefined}
+      role="button" tabIndex={0} aria-label={node.name} aria-current={card.center || undefined}
       style={{fontSize: card.fontSize, backgroundColor: card.style?.fill, borderColor: card.style?.stroke, color: card.style?.color,
         ...(elastic ? {borderRadius: card.radius, borderWidth: card.style.strokeWidth} : {}),
         "--kplex-gate-size": `${card.gateSize}px`, "--kplex-gate-fill": card.style?.gate} as CSSProperties}
-      onClick={/** Activate the painted thought in this reader. */ event => activate(card.node.id, event.detail === 0)}
+      onClick={/** Activate the painted thought in this reader. */ event => activate(node.id, event.detail === 0)}
       onContextMenu={event => {
         if (!resources && !elastic) return;
         event.preventDefault();
         if (elastic) showCardMenu(card.id, event.currentTarget);
-        else showAddressMenu(card.node.id, event.currentTarget);
+        else showAddressMenu(node.id, event.currentTarget);
       }}
       onKeyDown={/** Keep keyboard activation equivalent to a primary click. */ event => {
         if ((resources || elastic) && (event.key === "ContextMenu" || event.shiftKey && event.key === "F10")) {
           event.preventDefault();
           if (elastic) showCardMenu(card.id, event.currentTarget);
-          else showAddressMenu(card.node.id, event.currentTarget);
-        } else if (event.key === "Enter" || event.key === " ") {event.preventDefault(); activate(card.node.id, true);}
+          else showAddressMenu(node.id, event.currentTarget);
+        } else if (event.key === "Enter" || event.key === " ") {event.preventDefault(); activate(node.id, true);}
       }}>
       <PlexNodeLabel wrap={scene.wrap}>
         {icon && <PublicationIcon icon={icon} size={card.center ? 18 : card.role === "sibling" ? 9 : 13} className="kplex-publication-node-icon" />}
-        <PlexNodeText label={card.node.name} maximum={elastic ? card.style.maxLabelLength ?? card.node.maxLabelLength : card.node.maxLabelLength} center={card.center} />
+        <PlexNodeText label={node.name} maximum={elastic ? card.style.maxLabelLength ?? node.maxLabelLength : node.maxLabelLength} center={card.center} />
       </PlexNodeLabel>
       {card.gates.map(/** Gates describe this card's published incidence. */ ({side, count}) =>
         <PlexGate key={side} side={side} connected={count > 0} count={count ? String(count) : null}
@@ -681,14 +711,14 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     </PlexNodeCard>
     {elastic && <div className="kplex-publication-card-controls" data-publication-card-controls
       style={{left: bounds.x + bounds.width / 2 - 12, top: bounds.y + bounds.height / 2 - 10}}>
-      {publishedElasticCanExpand(publication, elasticVisible, card.node.id) &&
+      {publishedElasticCanExpand(publication, elasticVisible, node.id) &&
         <PublicationControl icon="plus" data-publication-expand-card={card.id} label={compassControls.elasticAddNeighbors}
           onClick={() => editElastic(current => expandPublishedElastic(publication, current, card.id))} />}
       <PublicationControl icon="ellipsis" label={compassControls.elasticCardActions} aria-haspopup="menu" aria-expanded={cardMenu?.card === card.id}
         onClick={event => showCardMenu(card.id, event.currentTarget)} />
     </div>}
     {card.branch?.canExpand && <button type="button" className="kplex-publication-branch" aria-expanded={card.branch.expanded}
-      aria-label={`${card.branch.expanded ? compassControls.collapseBranch : compassControls.expandBranch} · ${card.node.name}`}
+      aria-label={`${card.branch.expanded ? compassControls.collapseBranch : compassControls.expandBranch} · ${node.name}`}
       style={{left: bounds.x + 16, top: bounds.y + bounds.height / 2 + 3}}
       onClick={() => setMindMapState(current => reduceMindMap(current, scene.projection, {kind: "toggle", occurrenceId: card.id}) ?? current)}>
       {card.branch.expanded ? "−" : "+"}
@@ -791,7 +821,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     /> : <>
       {canvas}
       <section className="kplex-publication-note" aria-labelledby={captionId} aria-live="polite">
-        <h2 id={captionId}>{entry.node.name}</h2>
+        <h2 id={captionId}>{entry.node?.name ?? namedCanvas?.title}</h2>
         {body && <p>{body}</p>}
       </section>
     </>}
@@ -826,18 +856,18 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
       ]} />}
     {cardMenu && menuCard && <PublicationCanvasMenu anchor={cardMenu.anchor} onDismiss={() => setCardMenu(null)}
       choices={[
-        ...(publishedElasticCanExpand(publication, elasticVisible, menuCard.node.id) ? [{
+        ...(menuNode && publishedElasticCanExpand(publication, elasticVisible, menuNode) ? [{
           label: compassControls.elasticAddNeighbors, kind: "menuitem" as const,
           select: () => editElastic(current => expandPublishedElastic(publication, current, menuCard.id)),
         }] : []),
-        ...(elasticVisible.size > 1 ? [{
+        ...((elastic?.document.members.size ?? 0) > 1 ? [{
           label: compassControls.elasticHideCard, kind: "menuitem" as const, select: () => {
             viewport.current?.focus({preventScroll: true});
             editElastic(current => hidePublishedElastic(current, menuCard.id));
           },
         }] : []),
-        ...(resources ? [{label: compassControls.copyAddress, kind: "menuitem" as const,
-          select: () => showAddressMenu(menuCard.node.id, cardMenu.anchor)}] : []),
+        ...(resources && menuNode ? [{label: compassControls.copyAddress, kind: "menuitem" as const,
+          select: () => showAddressMenu(menuNode, cardMenu.anchor)}] : []),
       ]} />}
     {resources && addressMenu && copyLocation && <PublicationAddressMenu key={addressMenu.id} anchor={addressMenu.anchor}
       address={publicationAddress(page(), copyLocation).href}

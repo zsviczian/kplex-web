@@ -63,6 +63,27 @@ test("reader edits move, hide and expand only the local document through reviewe
   assert.equal(initial.document.members.size, 2);
 });
 
+test("canvas-only text keeps its authored shape and connectors without a reader note identity", () => {
+  const text = {id: "comment", html: "<p><strong>Comment</strong></p>", x: 260, y: 80, width: 280, height: 190};
+  const mixed = {...canvas, cards: [...canvas.cards, text], edges: [...canvas.edges, {id: "comment-edge", from: text.id, to: "a"}]};
+  const reviewed = readPublication({...publication.manifest, canvases: [mixed]});
+  const canvasWithText = reviewed.manifest.canvases[0];
+  const edits = movePublishedElastic(initialPublishedElastic(canvasWithText), new Map([[text.id, {x: 400, y: 45}]]));
+  const elastic = preparePublishedElastic(canvasWithText, reviewed, edits);
+  const scene = publicationScene(reviewed, entry, true, "elastic", undefined, false, undefined, elastic);
+  assert.equal(scene.cardById.get(text.id).node, undefined);
+  assert.deepEqual(scene.cardById.get(text.id).bounds, {x: 400, y: 45, width: 280, height: 190});
+  assert.ok(scene.edges.some(edge => edge.id === "comment-edge"));
+  const hidden = preparePublishedElastic(canvasWithText, reviewed, hidePublishedElastic(edits, text.id));
+  assert.equal(hidden.document.members.has(text.id), false);
+  assert.equal(reviewed.nodes.size, publication.nodes.size);
+  const textOnly = {...mixed, entry: text.id, cards: [text], edges: []};
+  const textPublication = readPublication({...publication.manifest, canvases: [textOnly]});
+  const location = {id: entry, canvas: {view: "elastic", canvas: textOnly.id}};
+  const base = new URL("file:///local/publication.html");
+  assert.deepEqual(readPublicationAddress(publicationAddress(base, location).href, base, textPublication).location.canvas, location.canvas);
+});
+
 test("saved semantic cross-links follow the toggle and can become discovery connections", () => {
   const withCrossLink = readPublication({...publication.manifest, relations: [
     {source: entry, target: neighbor, role: "child", relationType: 1, direction: 1, definition: "Reviewed connection"},

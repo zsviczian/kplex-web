@@ -3,7 +3,7 @@ import type {NodeId} from "../core/graph/model";
 import {LinkDirection, RelationType, type Role} from "../core/graph/relations";
 import {connectorCenterPoints, connectorGatePoint, edgeGeometry} from "../core/plex/connectorGeometry";
 import {gateDiameter, nodeLabelFontSize, nodeSize, siblingNodeSize} from "../core/plex/nodeGeometry";
-import {publicationRoles} from "../core/plex/publication";
+import {publicationRoles, type PublishedStyle} from "../core/plex/publication";
 import {classicNodePorts, classicViewDefinition} from "../core/plex/views/classic/definition";
 import {siblingScale, type ClassicGeometryPreferences} from "../core/plex/views/classic/geometry";
 import {composeCrossLinks, crossLinkPort} from "../core/plex/views/crossLinks";
@@ -22,6 +22,7 @@ const defaultGeometry: ClassicGeometryPreferences = {
   parentMaxHeight: 300, childMaxHeight: 400, friendMaxHeight: 350, siblingMaxHeight: 250,
 };
 const defaultTypography = {baseFontSize: 12.4, wrapNodeLabels: false, propertyFontSize: 10};
+const emptyCardStyle: PublishedStyle = {};
 const oppositePorts = {top: "bottom", bottom: "top", left: "right", right: "left"} as const;
 export type PublicationStripId = "left" | "right" | "sibling";
 export type PublicationScrollOffsets = Readonly<Partial<Record<PublicationStripId, number>>>;
@@ -75,9 +76,13 @@ export function publicationScene(publication: Publication, attention: NodeId, re
         configuration: {status: "available", values: {flipEastWest: flipped}}})});
   if (!projection) throw new Error("Publication attention is unavailable");
   const measured = projection.occurrences.map(occurrence => {
+    const center = occurrence.id === projection.entry;
+    const text = occurrence.synthetic?.kind === "document-text" ? occurrence.synthetic : undefined;
+    if (text) return {occurrence, node: undefined, center, fontSize: typography.baseFontSize ?? 16, style: emptyCardStyle, gateSize: 0,
+      measurement: {id: occurrence.id, width: text.width, height: text.height, expandedWidth: text.width,
+        expandedReserve: 0, mini: null, envelope: null}};
     const node = occurrence.nodeId && read.node(occurrence.nodeId);
     if (!node) throw new Error("Publication occurrence is unavailable");
-    const center = occurrence.id === projection.entry;
     const centerGeometry = center && !elastic;
     const sibling = occurrence.role === "sibling";
     const scale = sibling ? siblingScale(preferences) : 1;
@@ -107,7 +112,7 @@ export function publicationScene(publication: Publication, attention: NodeId, re
     type PositionedThought = ViewPoint & {node: NodeId; occurrence: PlexOccurrence};
     const copies = new Map<string, PositionedThought[]>();
     for (const {node, occurrence, center} of measured) {
-      if (!mindMap && center) continue;
+      if (!node || !mindMap && center) continue;
       const positions = copies.get(node.id) ?? [];
       positions.push({...layout.positions.get(occurrence.id)!, node: node.id, occurrence});
       copies.set(node.id, positions);
@@ -145,11 +150,11 @@ export function publicationScene(publication: Publication, attention: NodeId, re
     const area = occurrence.areaId === "right" && preferences.lateralArrangement === "left" ? "left" : occurrence.areaId;
     const role: Role | "center" = occurrence.role ?? (elastic && !center ? "child" : "center");
     return {
-      id: occurrence.id, node, center, fontSize, gateSize, style, role, radius: style.sharp ? 5 : center ? 18 : 12,
+      id: occurrence.id, node, center, fontSize, gateSize, style, role, radius: !node || style.sharp ? 5 : center ? 18 : 12,
       bounds: layout.positions.get(occurrence.id)!,
       branch: occurrence.branch,
       strip: isStrip(area) && strips.has(area) ? area : undefined,
-      gates: centered ? [] : mindMap || elastic ? [...connections.get(occurrence.id) ?? []].map(([side, count]) => ({side, count}))
+      gates: centered || !node ? [] : mindMap || elastic ? [...connections.get(occurrence.id) ?? []].map(([side, count]) => ({side, count}))
         : (Object.keys(ports) as PhysicalPort[]).map(side => {
           const role = ports[side]!;
           const peers = role === "left" ? "previous" : role === "right" ? "next" : null;

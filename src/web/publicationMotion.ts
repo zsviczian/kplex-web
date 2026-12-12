@@ -19,7 +19,8 @@ function visibleCards(root: HTMLElement): VisibleCard[] {
     const aperture = strip ? strips.get(strip) ?? viewport : viewport;
     if (rect.left >= Math.min(viewport.right, aperture.right) || rect.right <= Math.max(viewport.left, aperture.left)
       || rect.top >= Math.min(viewport.bottom, aperture.bottom) || rect.bottom <= Math.max(viewport.top, aperture.top)) continue;
-    cards.push({element, id: element.dataset.publicationNode!, occurrence: element.dataset.publicationOccurrence!, rect,
+    const occurrence = element.dataset.publicationOccurrence!;
+    cards.push({element, id: element.dataset.publicationNode ?? `text:${occurrence}`, occurrence, rect,
       clipped: aperture !== viewport && (rect.top < aperture.top || rect.bottom > aperture.bottom)});
   }
   return cards;

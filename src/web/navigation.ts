@@ -41,8 +41,9 @@ function bindCanvas(publication: Publication, location: PublicationLocation, ope
     return location.canvas?.canvas === undefined ? location : {...location, canvas: {...location.canvas, canvas: undefined}};
   }
   const canvas = publishedElasticCanvas(publication, location.canvas?.canvas ?? defaults?.canvas);
-  if (canvas && (openEntry || canvas.cards.some(card => card.node === location.id))) {
-    return {...location, id: openEntry ? publishedElasticEntry(canvas) : location.id,
+  if (canvas && (openEntry || canvas.cards.some(card => card.node === location.id)
+    || location.id === publication.entry && canvas.cards.every(card => card.node === undefined))) {
+    return {...location, id: openEntry ? publishedElasticEntry(canvas, publication.entry) : location.id,
       canvas: {...location.canvas, view, canvas: canvas.id}};
   }
   return {...location, canvas: {...location.canvas, view: "compass", canvas: undefined}};

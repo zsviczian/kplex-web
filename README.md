@@ -15,6 +15,10 @@ published layout. Reader changes stay in memory until the page closes or
 reloads. Opening another note from search or a note pin can take you back to
 Compass. Browser history can return to the named canvas.
 
+An author can include canvas-only notes at publication time. The reader shows
+the formatted text, saved dimensions and visible connections in the canvas.
+You can move or hide these cards during your reading session.
+
 ## Build and validate
 
 Use the Node version in `.nvmrc`.

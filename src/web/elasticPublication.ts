@@ -53,8 +53,9 @@ export function publishedElasticCanvas(publication: Publication, id: string | un
 }
 
 /** Choose the reader's saved starting thought without interpreting private file paths. */
-export function publishedElasticEntry(canvas: PublishedElasticCanvas): NodeId {
-  return nodeId(canvas.cards.find(card => card.id === canvas.entry)!.node);
+export function publishedElasticEntry(canvas: PublishedElasticCanvas, fallback: NodeId): NodeId {
+  const node = canvas.cards.find(card => card.id === canvas.entry)?.node ?? canvas.cards.find(card => card.node)?.node;
+  return node === undefined ? fallback : nodeId(node);
 }
 
 /** Decode the selected card's authored arrow ends using the portable link direction. */
@@ -66,8 +67,9 @@ function localDirection(edge: PublishedElasticEdge): LinkDirection | null {
 /** Start from the author's reviewed cards with no private file or storage capability. */
 export function initialPublishedElastic(canvas: PublishedElasticCanvas): ReaderElasticEdits {
   const members = new Map<string, ElasticMember>();
-  for (const {id, node, x, y} of canvas.cards) {
-    members.set(id, {id, nodeId: nodeId(node), position: {x, y}});
+  for (const {id, node, html, x, y, width, height} of canvas.cards) {
+    members.set(id, {id, nodeId: node === undefined ? null : nodeId(node), position: {x, y},
+      ...(html !== undefined && width !== undefined && height !== undefined ? {textCard: {markdown: "", width, height}} : {})});
   }
   const document = {...createElasticDocument(), members, seeds: new Set(members.keys()),
     localEdges: new Map(canvas.edges.map(edge => [edge.id, {...edge, direction: localDirection(edge)}])),
@@ -81,10 +83,11 @@ export function preparePublishedElastic(canvas: PublishedElasticCanvas, publicat
   const members = new Map<string, ElasticMember>();
   let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
   for (const member of edits.document.members.values()) {
-    if (!member.nodeId || edits.hidden.has(member.id)) continue;
-    const node = publication.nodes.get(member.nodeId);
-    if (!node) continue;
-    const {x, y} = member.position, {width, height} = publishedElasticSize(publication, member.nodeId, node.name);
+    if (edits.hidden.has(member.id)) continue;
+    const node = member.nodeId && publication.nodes.get(member.nodeId);
+    const size = member.textCard ?? (node ? publishedElasticSize(publication, node.id, node.name) : undefined);
+    if (!size) continue;
+    const {x, y} = member.position, {width, height} = size;
     members.set(member.id, member);
     left = Math.min(left, x - width / 2);
     right = Math.max(right, x + width / 2);
@@ -124,9 +127,10 @@ export function expandPublishedElastic(publication: Publication, edits: ReaderEl
   });
   if (!pages.length) return edits;
   const measurements = new Map<string, ElasticSize>();
-  for (const {id, nodeId: node} of edits.document.members.values()) {
+  for (const {id, nodeId: node, textCard} of edits.document.members.values()) {
     const page = node && publication.nodes.get(node);
     if (page) measurements.set(id, publishedElasticSize(publication, page.id, page.name));
+    if (textCard) measurements.set(id, textCard);
   }
   const document = expandElasticFrontier(edits.document, sourceId, pages, measurements);
   // Added cards remain independent when a reader hides the source or a different neighbor.
