@@ -111,7 +111,18 @@
 .kplex-publication [data-publication-elastic] .is-publication-moving { cursor: grabbing; }
 .kplex-publication .kplex-thought.is-publication-moving + .kplex-publication-card-controls { visibility: hidden; }
 .kplex-publication .kplex-elastic-text-header { justify-content: space-between; cursor: pointer; }
-.kplex-publication .kplex-elastic-text-content [data-publication-canvas-video]::before { content: "\25b6\00a0"; }
+.kplex-publication .kplex-elastic-text-content [data-publication-canvas-video] {
+  display: inline-flex;
+  gap: 0.4em;
+  align-items: center;
+  margin-block: 0.25em;
+  padding: 0.35em 0.6em;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 0.35em;
+  cursor: pointer;
+}
+.kplex-publication .kplex-elastic-text-content [data-publication-canvas-video]::before { content: "\25b6"; }
+.kplex-publication .kplex-elastic-text-content img { max-width: 100%; height: auto; }
 .kplex-publication-text-controls { display: flex; flex: none; align-items: center; gap: 4px; }
 .kplex-publication .kplex-elastic-text-content { touch-action: pan-y; overscroll-behavior: contain; }
 .kplex-publication .kplex-elastic-text-content > :first-child { margin-block-start: 0; }

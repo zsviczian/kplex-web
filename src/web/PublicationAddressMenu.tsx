@@ -6,8 +6,8 @@ import {FloatingLayer} from "../ui/components/FloatingLayer";
 const positioning = {preferredWidth: 250, minimumWidth: 160, viewportMargin: 8, anchorGap: 5, minimumMaxHeight: 55};
 
 /** Reuse the shared floating geometry and keep fallback selection available if clipboard access is denied. */
-export function PublicationAddressMenu({anchor, address, shortAddress, onDismiss, onCopied}: {
-  anchor: HTMLElement; address: string; shortAddress?: string; onDismiss: (restoreFocus: boolean) => void; onCopied: () => void;
+export function PublicationAddressMenu({anchor, address, shortAddress, onDismiss, onCopied, onExplore}: {
+  anchor: HTMLElement; address: string; shortAddress?: string; onDismiss: (restoreFocus: boolean) => void; onCopied: () => void; onExplore?: () => void;
 }) {
   const anchorRef = useRef<HTMLElement | null>(anchor);
   const panel = useRef<HTMLDivElement>(null);
@@ -31,9 +31,12 @@ export function PublicationAddressMenu({anchor, address, shortAddress, onDismiss
 
   /** Offer arrow navigation between the available copy choices without moving canvas focus. */
   function onKey(event: KeyboardEvent<HTMLDivElement>) {
-    if (!shortAddress || manual || !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
-    const [short, full] = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("[role=menuitem]"));
-    const target = event.key === "Home" ? short : event.key === "End" ? full : event.target === short ? full : short;
+    if (manual || !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+    const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("[role=menuitem]:enabled"));
+    const index = buttons.findIndex(button => button === event.target);
+    const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1
+      : (index + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length;
+    const target = buttons[next];
     event.preventDefault();
     target?.focus();
   }
@@ -48,6 +51,7 @@ export function PublicationAddressMenu({anchor, address, shortAddress, onDismiss
           <button type="button" role="menuitem" autoFocus={Boolean(shortAddress)} disabled={!shortAddress}
             onClick={() => {if (shortAddress) void copy(shortAddress);}}>{compassControls.copyShortAddress}</button>
           <button type="button" role="menuitem" autoFocus={!shortAddress} onClick={() => {void copy(address);}}>{compassControls.copyFullAddress}</button>
+          {onExplore && <button type="button" role="menuitem" onClick={() => {onDismiss(false); onExplore();}}>{compassControls.startExploration}</button>}
           {!shortAddress && <p>{compassControls.ambiguousAddress}</p>}
         </>}
     </div>}

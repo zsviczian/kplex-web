@@ -56,6 +56,14 @@ export function publishedElasticCanvas(publication: Publication, id: string | un
   return id === undefined ? undefined : publication.manifest?.canvases?.find(canvas => canvas.id === id);
 }
 
+/** Build one session-only seed with the same renderer and expansion behavior as a named canvas. */
+export function temporaryPublicationCanvas(publication: Publication, node: NodeId): PublishedElasticCanvas | undefined {
+  const thought = publication.nodes.get(node);
+  if (!thought) return undefined;
+  const entry = "reader-" + node;
+  return {id: "reader-exploration", title: thought.name, entry, cards: [{id: entry, node, x: 0, y: 0}], edges: []};
+}
+
 /** Choose the reader's saved starting thought without interpreting private file paths. */
 export function publishedElasticEntry(canvas: PublishedElasticCanvas, fallback: NodeId): NodeId {
   const node = canvas.cards.find(card => card.id === canvas.entry)?.node ?? canvas.cards.find(card => card.node)?.node;

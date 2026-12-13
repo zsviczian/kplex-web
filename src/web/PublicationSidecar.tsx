@@ -7,17 +7,12 @@ import {sanitizePublicationContent} from "../ui/features/publicationContent";
 import {youtubeEmbed} from "../ui/features/urlEmbed";
 import {documentDestination, type PublicationLocation} from "./navigation";
 import type {Publication} from "./publication";
-import type {PublicationResources} from "./resources";
+import {publicationMediaScope, type PublicationResources} from "./resources";
 import type {SidecarDock} from "../core/plex/publicationCanvas";
 import {PublicationGitHubPreview} from "./PublicationGitHubPreview";
 import {PublicationControl} from "./PublicationControl";
 
 const svgNamespace = "http://www.w3.org/2000/svg";
-const mimeByExtension: Readonly<Record<string, string>> = {
-  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", avif: "image/avif", svg: "image/svg+xml",
-  mp3: "audio/mpeg", ogg: "audio/ogg", wav: "audio/wav", mp4: "video/mp4", webm: "video/webm", pdf: "application/pdf",
-};
-
 /** Find a sanitized note fragment in this slot only. */
 function fragmentTarget(slot: HTMLElement, fragment: string | undefined) {
   if (!fragment) return undefined;
@@ -50,25 +45,13 @@ export function PublicationSidecar({publication, resources, location, id, conten
     const slot = content.current;
     const owner = slot?.ownerDocument.defaultView;
     if (!slot || !owner || webUrl) return;
-    const abort = new owner.AbortController();
-    const signal = abort.signal, urls = new Map<string, string>();
+    const mediaScope = publicationMediaScope(owner, resources), {signal} = mediaScope;
     setMediaFailures(0);
     slot.replaceChildren();
-    const ownedURL = async (path: string) => {
-      const prior = urls.get(path);
-      if (prior) return prior;
-      const type = mimeByExtension[path.slice(path.lastIndexOf(".") + 1)];
-      if (!type) throw new Error("Unsupported publication media");
-      const bytes = await resources.bytes(path, signal);
-      signal.throwIfAborted();
-      const url = owner.URL.createObjectURL(new owner.Blob([bytes], {type}));
-      urls.set(path, url);
-      return url;
-    };
     const load = async () => {
       if (node.kind !== "document" && node.kind !== "drawing") {
         if (!node.asset) {setStatus("unavailable"); return;}
-        const url = await ownedURL(node.asset);
+        const url = await mediaScope.url(node.asset);
         signal.throwIfAborted();
         const link = slot.ownerDocument.createElement("a");
         link.href = url;
@@ -99,7 +82,7 @@ export function PublicationSidecar({publication, resources, location, id, conten
       // Verify in series: only one fetched/decompressed media buffer is in flight for this note.
       for (const {element, path, download} of media) {
         try {
-          const url = await ownedURL(path);
+          const url = await mediaScope.url(path);
           signal.throwIfAborted();
           element.setAttribute(download || element.namespaceURI === svgNamespace ? "href" : "src", url);
           if (download) element.setAttribute("download", path.slice("assets/".length));
@@ -113,9 +96,8 @@ export function PublicationSidecar({publication, resources, location, id, conten
     setStatus("loading");
     void load().catch(() => {if (!signal.aborted) setStatus("failed");});
     return () => {
-      abort.abort();
+      mediaScope.dispose();
       slot.replaceChildren();
-      for (const url of urls.values()) owner.URL.revokeObjectURL(url);
     };
   }, [attempt, node, publication, resources, contentScope, colorMode, webUrl]);
 

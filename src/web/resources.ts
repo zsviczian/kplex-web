@@ -77,3 +77,33 @@ export function publicationResources(owner: ResourceOwner, publicationUrl: URL, 
 }
 
 export type PublicationResources = ReturnType<typeof publicationResources>;
+
+const mimeByExtension: Readonly<Record<string, string>> = {
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", avif: "image/avif", svg: "image/svg+xml",
+  mp3: "audio/mpeg", ogg: "audio/ogg", wav: "audio/wav", mp4: "video/mp4", webm: "video/webm", pdf: "application/pdf",
+};
+
+/** Keep verified object URLs within one mounted note or Canvas card. */
+export function publicationMediaScope(owner: Window & typeof globalThis, resources: PublicationResources) {
+  const abort = new owner.AbortController(), urls = new Map<string, string>();
+  const {signal} = abort;
+  return {signal,
+    /** Verify manifest membership and declared bytes before giving them to a media element. */
+    async url(path: string): Promise<string> {
+      const prior = urls.get(path);
+      if (prior) return prior;
+      const mime = mimeByExtension[path.slice(path.lastIndexOf(".") + 1)];
+      if (!mime || !resources.assetPaths.has(path)) throw new Error("Unsupported publication media");
+      const bytes = await resources.bytes(path, signal);
+      signal.throwIfAborted();
+      const url = owner.URL.createObjectURL(new owner.Blob([bytes], {type: mime}));
+      urls.set(path, url);
+      return url;
+    },
+    /** Release the media when the card folds, leaves the scene, or the publication unmounts. */
+    dispose(): void {
+      abort.abort();
+      for (const url of urls.values()) owner.URL.revokeObjectURL(url);
+    },
+  };
+}

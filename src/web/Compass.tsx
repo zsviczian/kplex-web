@@ -12,7 +12,7 @@ import {PlexArrowMarkers, PlexConnectorLabel, PlexConnectorStroke, PlexGate, Ple
 import {sanitizePublicationContent} from "../ui/features/publicationContent";
 import {youtubeEmbed} from "../ui/features/urlEmbed";
 import {shortPublicationId, type Publication} from "./publication";
-import type {PublicationResources} from "./resources";
+import {publicationMediaScope, type PublicationResources} from "./resources";
 import {publicationAddress, type PublicationLocation, usePublicationNavigation} from "./navigation";
 import {defaultPublicationCanvas, type PublicationCanvasSettings} from "../core/plex/publicationCanvas";
 import {PublicationAddressMenu} from "./PublicationAddressMenu";
@@ -29,7 +29,7 @@ import {publicationCardBounds, publicationEdgeRoute, publicationScene, type Publ
 import {readPublicationTheme, selectPublicationTheme} from "./theme";
 import type {PublicationThemeMode} from "../core/plex/publicationTheme";
 import {elasticPublicationWindow, expandPublishedElastic, hidePublishedElastic, initialPublishedElastic, movePublishedElastic,
-  preparePublishedElastic, publicationPins, publishedElasticCanExpand, publishedElasticCanvas, publishedElasticEntry, togglePublishedText,
+  preparePublishedElastic, publicationPins, publishedElasticCanExpand, publishedElasticCanvas, publishedElasticEntry, temporaryPublicationCanvas, togglePublishedText,
   type PublicationPin, type ReaderElasticEdits} from "./elasticPublication";
 import {beginElasticDrag} from "./elasticDrag";
 import {elasticMovementPositions, planElasticMovement, type ElasticMovementDepth, type ElasticMovementItem} from "../core/plex/views/elastic/document";
@@ -49,12 +49,17 @@ function bindCanvasVideo(link: HTMLAnchorElement, protocol: string | undefined):
   if (start) watch.searchParams.set("t", start);
   link.href = watch.href;
   link.target = "_blank";
-  if (protocol !== "https:" && protocol !== "http:") return;
-  link.dataset.publicationCanvasVideo = "true";
+  link.rel = "noopener noreferrer";
+  const hosted = protocol === "https:" || protocol === "http:";
+  const watchLabel = title === "YouTube" ? compassControls.canvasWatchYouTube : title;
+  link.textContent = hosted && title === "YouTube" ? compassControls.canvasPlayYouTube : watchLabel;
+  link.dataset.publicationCanvasVideo = hosted ? "true" : "link";
+  if (!hosted) return;
   link.addEventListener("click", /** Start a third-party player only on explicit interaction. */ event => {
-    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || !link.dataset.publicationCanvasVideo) return;
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || link.dataset.publicationCanvasVideo !== "true") return;
     event.preventDefault();
-    delete link.dataset.publicationCanvasVideo;
+    link.dataset.publicationCanvasVideo = "link";
+    link.textContent = watchLabel;
     const frame = link.ownerDocument.createElement("iframe");
     frame.className = "kplex-publication-web-frame kplex-publication-video-frame";
     frame.title = title;
@@ -68,14 +73,14 @@ function bindCanvasVideo(link: HTMLAnchorElement, protocol: string | undefined):
   });
 }
 
-/** Canvas text can display approved player links without acquiring vault resources. */
-function CanvasTextContent({html, summary = false}: {html: string; summary?: boolean}) {
+/** Render only verified publication media and the supported public video link. */
+function CanvasTextContent({html, summary = false, resources}: {html: string; summary?: boolean; resources?: PublicationResources}) {
   const content = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const root = content.current;
     if (!root) return;
     const fragment = sanitizePublicationContent(html, root.ownerDocument, {
-      nodeIds: new Set(), assetPaths: new Set(), allowExternalLinks: !summary,
+      nodeIds: new Set(), assetPaths: summary ? new Set() : resources?.assetPaths ?? new Set(), allowExternalLinks: !summary, deferMedia: true,
     });
     if (summary) {
       const firstBlock = fragment.firstElementChild?.textContent ?? fragment.textContent;
@@ -85,8 +90,22 @@ function CanvasTextContent({html, summary = false}: {html: string; summary?: boo
       const protocol = root.ownerDocument.location?.protocol;
       fragment.querySelectorAll<HTMLAnchorElement>("a[href]").forEach(link => bindCanvasVideo(link, protocol));
       root.replaceChildren(fragment);
+      if (!resources || !root.ownerDocument.defaultView) return;
+      const media = publicationMediaScope(root.ownerDocument.defaultView, resources);
+      const images = root.querySelectorAll<HTMLImageElement>("img[data-publication-asset]");
+      void (async () => {
+        for (const image of Array.from(images)) {
+          try {
+            const url = await media.url(image.dataset.publicationAsset ?? "");
+            media.signal.throwIfAborted();
+            image.src = url;
+            delete image.dataset.publicationAsset;
+          } catch {if (media.signal.aborted) return;}
+        }
+      })();
+      return () => media.dispose();
     }
-  }, [html, summary]);
+  }, [html, summary, resources]);
   return summary ? <div ref={content} className="kplex-elastic-text-heading" />
     : <div ref={content} className="kplex-elastic-text-content kplex-publication-prose" data-publication-text-content tabIndex={0} />;
 }
@@ -123,15 +142,18 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   const exitLayer = useRef<HTMLDivElement>(null);
   const motion = usePublicationMotion(viewport, exitLayer);
   const spatialNavigation = useRef(false);
+  const [temporaryCanvas, setTemporaryCanvas] = useState<PublishedElasticCanvas>();
   const navigation = usePublicationNavigation(publication, browser, id => {
+    setTemporaryCanvas(undefined);
     if (!spatialNavigation.current) motion.capture(id);
   });
   const settings: PublicationCanvasSettings = {...defaultPublicationCanvas,
     crosslinks: publication.manifest?.appearance?.showCrossLinks ?? defaultPublicationCanvas.crosslinks,
     ...publication.manifest?.canvasDefaults,
     ...navigation.attention.canvas};
-  const {view, siblings: showSiblings, crosslinks: showCrossLinks, ontology: showOntology, sidecar: sidecarOpen} = settings;
-  const namedCanvas = view === "elastic" ? publishedElasticCanvas(publication, settings.canvas) : undefined;
+  const {siblings: showSiblings, crosslinks: showCrossLinks, ontology: showOntology, sidecar: sidecarOpen} = settings;
+  const view = temporaryCanvas ? "elastic" : settings.view;
+  const namedCanvas = temporaryCanvas ?? (view === "elastic" ? publishedElasticCanvas(publication, settings.canvas) : undefined);
   const canvasTexts = useMemo(() => new Map(namedCanvas?.cards.flatMap(card =>
     card.html === undefined ? [] : [[card.id, card.html] as const])), [namedCanvas]);
   const [canvasEdits, setCanvasEdits] = useState<ReadonlyMap<string, ReaderElasticEdits>>(() => new Map());
@@ -428,7 +450,25 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     elasticDrag.current = undefined;
   }, [namedCanvas]);
 
-  /** One local document per named canvas, scoped to this reader mount. */
+  /** Start a temporary exploration without writing a Canvas identity to the public address. */
+  function startExploration(id: NodeId): void {
+    const canvas = temporaryPublicationCanvas(publication, id);
+    if (!canvas) return;
+    setCanvasEdits(previous => {
+      if (!previous.has(canvas.id)) return previous;
+      const next = new Map(previous);
+      next.delete(canvas.id);
+      return next;
+    });
+    setLocalAttention(undefined);
+    navigation.activate({id, canvas: {view: "compass", canvas: undefined}});
+    motion.cancel();
+    setTemporaryCanvas(canvas);
+    viewport.current?.focus({preventScroll: true});
+    setCardMenu(null);
+  }
+
+  /** One local document per canvas, scoped to this reader mount. */
   function editElastic(change: (current: ReaderElasticEdits, existing?: ReaderElasticEdits) => ReaderElasticEdits) {
     if (!namedCanvas) return;
     setCanvasEdits(previous => {
@@ -458,7 +498,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
 
   function activate(id: NodeId, fromKeyboard: boolean) {
     const canvas = publication.published.get(id)?.url ? {sidecar: true} : undefined;
-    if (namedCanvas && !namedCanvas.cards.some(card => card.node === id) && elasticVisible.has(id)) {
+    if (namedCanvas && (temporaryCanvas || !namedCanvas.cards.some(card => card.node === id)) && elasticVisible.has(id)) {
       setLocalAttention({canvas: namedCanvas.id, base: savedAttention, id});
       if (canvas) navigation.changeCanvas(canvas);
       focusCenter.current = fromKeyboard;
@@ -483,6 +523,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
 
   /** Follow document or SVG links without changing the owning reader session. */
   function activateDocument(location: PublicationLocation) {
+    setTemporaryCanvas(undefined);
     setLocalAttention(undefined);
     navigation.activate(location);
   }
@@ -541,6 +582,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
             <a href={publicationAddress(page(), {...location, canvas: {...navigation.attention.canvas, ...location.canvas}}).href}
               data-publication-canvas-pin={pinnedCanvas?.id} aria-current={current ? "location" : undefined}
               style={{backgroundColor: style?.fill, color: style?.color, "--kplex-publication-trail-border": style?.stroke} as CSSProperties}
+              onContextMenu={pinnedCanvas ? undefined : event => {event.preventDefault(); showAddressMenu(location.id, event.currentTarget);}}
               onClick={event => {
                 if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
                 event.preventDefault();
@@ -724,7 +766,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
               aria-expanded={cardMenu?.card === card.id} onClick={event => showCardMenu(card.id, event.currentTarget)} />
           </div>
         </header>
-        {!fold?.folded && <CanvasTextContent html={text} />}
+        {!fold?.folded && <CanvasTextContent html={text} resources={resources} />}
       </PlexNodeCard>;
     }
     const icons = publication.manifest?.icons;
@@ -740,15 +782,14 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
         "--kplex-gate-size": `${card.gateSize}px`, "--kplex-gate-fill": card.style?.gate} as CSSProperties}
       onClick={/** Activate the painted thought in this reader. */ event => activate(node.id, event.detail === 0)}
       onContextMenu={event => {
-        if (!resources && !elastic) return;
         event.preventDefault();
-        if (elastic) showCardMenu(card.id, event.currentTarget);
+        if (elastic || !resources) showCardMenu(card.id, event.currentTarget);
         else showAddressMenu(node.id, event.currentTarget);
       }}
       onKeyDown={/** Keep keyboard activation equivalent to a primary click. */ event => {
-        if ((resources || elastic) && (event.key === "ContextMenu" || event.shiftKey && event.key === "F10")) {
+        if (event.key === "ContextMenu" || event.shiftKey && event.key === "F10") {
           event.preventDefault();
-          if (elastic) showCardMenu(card.id, event.currentTarget);
+          if (elastic || !resources) showCardMenu(card.id, event.currentTarget);
           else showAddressMenu(node.id, event.currentTarget);
         } else if (event.key === "Enter" || event.key === " ") {event.preventDefault(); activate(node.id, true);}
       }}>
@@ -882,8 +923,8 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
         select: () => navigation.changeCanvas({theme})}))} />}
     {canvasMenu && <PublicationCanvasMenu anchor={canvasMenu.anchor} point={canvasMenu.point} onDismiss={() => setCanvasMenu(null)}
       choices={[
-        {label: compassControls.view, kind: "menuitemradio", checked: !namedCanvas && view !== "mindmap", select: () => navigation.changeCanvas({view: "compass"})},
-        {label: compassControls.mindMap, kind: "menuitemradio", checked: view === "mindmap", select: () => navigation.changeCanvas({view: "mindmap"})},
+        {label: compassControls.view, kind: "menuitemradio", checked: !namedCanvas && view !== "mindmap", select: () => {setTemporaryCanvas(undefined); navigation.changeCanvas({view: "compass"});}},
+        {label: compassControls.mindMap, kind: "menuitemradio", checked: view === "mindmap", select: () => {setTemporaryCanvas(undefined); navigation.changeCanvas({view: "mindmap"});}},
         ...(publication.manifest?.canvases?.length ? [{label: compassControls.elastic,
           choices: publication.manifest.canvases.map(canvas => ({id: canvas.id, label: canvas.title, kind: "menuitemradio" as const,
             checked: namedCanvas?.id === canvas.id, select: () => activateDocument(elasticDestination(canvas))})),
@@ -907,7 +948,8 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
       ]} />}
     {cardMenu && menuCard && <PublicationCanvasMenu anchor={cardMenu.anchor} onDismiss={() => setCardMenu(null)}
       choices={[
-        ...(menuNode && publishedElasticCanExpand(publication, elasticVisible, menuNode) ? [{
+        ...(menuNode ? [{label: compassControls.startExploration, kind: "menuitem" as const, select: () => startExploration(menuNode)}] : []),
+        ...(elastic && menuNode && publishedElasticCanExpand(publication, elasticVisible, menuNode) ? [{
           label: compassControls.elasticAddNeighbors, kind: "menuitem" as const,
           select: () => editElastic(current => expandPublishedElastic(publication, current, menuCard.id)),
         }] : []),
@@ -923,6 +965,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     {resources && addressMenu && copyLocation && <PublicationAddressMenu key={addressMenu.id} anchor={addressMenu.anchor}
       address={publicationAddress(page(), copyLocation).href}
       shortAddress={menuShortId && publicationAddress(page(), copyLocation, menuShortId).href}
+      onExplore={() => startExploration(addressMenu.id)}
       onDismiss={restoreFocus => {
         setAddressMenu(null);
         if (restoreFocus && addressMenu.anchor.isConnected) addressMenu.anchor.focus({preventScroll: true});
