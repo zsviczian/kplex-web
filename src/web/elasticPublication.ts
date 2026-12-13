@@ -1,4 +1,4 @@
-/** Adapt reviewed wire cards and session-local exploration to the shared Elastic Canvas. */
+/** Adapt reviewed wire cards and session-local exploration to the shared Exploration Canvas. */
 import {nodeId, type NodeId} from "../core/graph/model";
 import {LinkDirection} from "../core/graph/relations";
 import type {PublishedElasticCanvas, PublishedElasticEdge} from "../core/plex/publication";
@@ -15,10 +15,14 @@ export type ReaderElasticCanvas = Readonly<{
   edges: ReadonlyMap<string, PublishedElasticEdge>;
   entry: string;
   bounds: ViewRect;
+  textFolds: ReaderElasticEdits["textFolds"];
   presentation: Pick<PublishedElasticCanvas, "connectFromGates" | "curvedConnectors" | "alwaysShowGates">;
 }>;
 
-export type ReaderElasticEdits = Readonly<{document: ElasticDocument; hidden: ReadonlySet<string>}>;
+type TextFold = Readonly<{height: number; folded: boolean}>;
+export type ReaderElasticEdits = Readonly<{
+  document: ElasticDocument; hidden: ReadonlySet<string>; textFolds: ReadonlyMap<string, TextFold>;
+}>;
 
 /** Reuse the desktop's thought measurements rather than the native Canvas preview box. */
 export function publishedElasticSize(publication: Publication, node: string, label: string): ElasticSize {
@@ -67,14 +71,31 @@ function localDirection(edge: PublishedElasticEdge): LinkDirection | null {
 /** Start from the author's reviewed cards with no private file or storage capability. */
 export function initialPublishedElastic(canvas: PublishedElasticCanvas): ReaderElasticEdits {
   const members = new Map<string, ElasticMember>();
-  for (const {id, node, html, x, y, width, height} of canvas.cards) {
+  const textFolds = new Map<string, TextFold>();
+  for (const card of canvas.cards) {
+    const {id, node, html, x, y, width, height} = card;
     members.set(id, {id, nodeId: node === undefined ? null : nodeId(node), position: {x, y},
       ...(html !== undefined && width !== undefined && height !== undefined ? {textCard: {markdown: "", width, height}} : {})});
+    const fold = "fold" in card ? card.fold : undefined;
+    if (fold && typeof fold === "object" && "height" in fold && typeof fold.height === "number"
+      && "folded" in fold && typeof fold.folded === "boolean") textFolds.set(id, {height: fold.height, folded: fold.folded});
   }
   const document = {...createElasticDocument(), members, seeds: new Set(members.keys()),
     localEdges: new Map(canvas.edges.map(edge => [edge.id, {...edge, direction: localDirection(edge)}])),
     suppressedEdges: new Set(canvas.edges.flatMap(edge => edge.role ? [elasticSemanticEdgeId(edge.from, edge.to, edge.role, edge.label)] : []))};
-  return {document, hidden: new Set()};
+  return {document, hidden: new Set(), textFolds};
+}
+
+/** Use the author's collapsed height for both visual bounds and collision-aware exploration. */
+function presentedText(member: ElasticMember, edits: ReaderElasticEdits) {
+  const fold = edits.textFolds.get(member.id);
+  return member.textCard && fold?.folded ? {...member.textCard, height: fold.height} : member.textCard;
+}
+
+/** Toggle an approved text card in this reading session. */
+export function togglePublishedText(edits: ReaderElasticEdits, id: string): ReaderElasticEdits {
+  const fold = edits.textFolds.get(id);
+  return fold ? {...edits, textFolds: new Map(edits.textFolds).set(id, {...fold, folded: !fold.folded})} : edits;
 }
 
 /** Hide individual cards without losing positions or suppressing their approved relationships. */
@@ -85,10 +106,11 @@ export function preparePublishedElastic(canvas: PublishedElasticCanvas, publicat
   for (const member of edits.document.members.values()) {
     if (edits.hidden.has(member.id)) continue;
     const node = member.nodeId && publication.nodes.get(member.nodeId);
-    const size = member.textCard ?? (node ? publishedElasticSize(publication, node.id, node.name) : undefined);
+    const textCard = presentedText(member, edits);
+    const size = textCard ?? (node ? publishedElasticSize(publication, node.id, node.name) : undefined);
     if (!size) continue;
     const {x, y} = member.position, {width, height} = size;
-    members.set(member.id, member);
+    members.set(member.id, textCard === member.textCard ? member : {...member, textCard});
     left = Math.min(left, x - width / 2);
     right = Math.max(right, x + width / 2);
     top = Math.min(top, y - height / 2);
@@ -97,7 +119,7 @@ export function preparePublishedElastic(canvas: PublishedElasticCanvas, publicat
   const document = {...edits.document, members, seeds: new Set(members.keys())};
   const entry = members.has(canvas.entry) ? canvas.entry : members.keys().next().value ?? canvas.entry;
   const {connectFromGates, curvedConnectors, alwaysShowGates} = canvas;
-  return {document, edges: new Map(canvas.edges.map(edge => [edge.id, edge])), entry,
+  return {document, edges: new Map(canvas.edges.map(edge => [edge.id, edge])), entry, textFolds: edits.textFolds,
     bounds: {x: left, y: top, width: right - left, height: bottom - top}, presentation: {connectFromGates, curvedConnectors, alwaysShowGates}};
 }
 
@@ -127,14 +149,16 @@ export function expandPublishedElastic(publication: Publication, edits: ReaderEl
   });
   if (!pages.length) return edits;
   const measurements = new Map<string, ElasticSize>();
-  for (const {id, nodeId: node, textCard} of edits.document.members.values()) {
+  for (const member of edits.document.members.values()) {
+    const {id, nodeId: node} = member;
+    const textCard = presentedText(member, edits);
     const page = node && publication.nodes.get(node);
     if (page) measurements.set(id, publishedElasticSize(publication, page.id, page.name));
     if (textCard) measurements.set(id, textCard);
   }
   const document = expandElasticFrontier(edits.document, sourceId, pages, measurements);
   // Added cards remain independent when a reader hides the source or a different neighbor.
-  return {document: {...document, seeds: new Set(document.members.keys())}, hidden};
+  return {...edits, document: {...document, seeds: new Set(document.members.keys())}, hidden};
 }
 
 /** Commit the captured movement as one reader-local edit. */

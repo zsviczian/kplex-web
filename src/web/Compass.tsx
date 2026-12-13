@@ -28,7 +28,7 @@ import {publicationCardBounds, publicationEdgeRoute, publicationScene, type Publ
 import {readPublicationTheme, selectPublicationTheme} from "./theme";
 import type {PublicationThemeMode} from "../core/plex/publicationTheme";
 import {elasticPublicationWindow, expandPublishedElastic, hidePublishedElastic, initialPublishedElastic, movePublishedElastic,
-  preparePublishedElastic, publicationPins, publishedElasticCanExpand, publishedElasticCanvas, publishedElasticEntry,
+  preparePublishedElastic, publicationPins, publishedElasticCanExpand, publishedElasticCanvas, publishedElasticEntry, togglePublishedText,
   type PublicationPin, type ReaderElasticEdits} from "./elasticPublication";
 import {beginElasticDrag} from "./elasticDrag";
 import {elasticMovementPositions, planElasticMovement, type ElasticMovementDepth, type ElasticMovementItem} from "../core/plex/views/elastic/document";
@@ -37,15 +37,22 @@ type Camera = ViewPoint & {scale: number};
 type Pointer = ViewPoint & {inStrip: boolean};
 
 /** Canvas text has no file or resource authority in the reader. */
-function CanvasTextContent({html}: {html: string}) {
+function CanvasTextContent({html, summary = false}: {html: string; summary?: boolean}) {
   const content = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const root = content.current;
-    if (root) root.replaceChildren(sanitizePublicationContent(html, root.ownerDocument, {
+    if (!root) return;
+    const fragment = sanitizePublicationContent(html, root.ownerDocument, {
       nodeIds: new Set(), assetPaths: new Set(), allowExternalLinks: false,
-    }));
-  }, [html]);
-  return <div ref={content} className="kplex-elastic-text-content kplex-publication-prose" data-publication-text-content tabIndex={0} />;
+    });
+    if (summary) {
+      const firstBlock = fragment.firstElementChild?.textContent ?? fragment.textContent;
+      const firstLine = firstBlock?.trim().split(/\r?\n/, 1)[0].slice(0, 160);
+      root.textContent = firstLine ? firstLine + "…" : compassControls.elasticTextCard;
+    } else root.replaceChildren(fragment);
+  }, [html, summary]);
+  return summary ? <div ref={content} className="kplex-elastic-text-heading" />
+    : <div ref={content} className="kplex-elastic-text-content kplex-publication-prose" data-publication-text-content tabIndex={0} />;
 }
 type ElasticDrag = {canvas: string; card: string; pointer: number; origin: ViewPoint; scale: number; depth: ElasticMovementDepth;
   edits: ReaderElasticEdits | undefined; plan?: readonly ElasticMovementItem[];
@@ -664,18 +671,26 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   function renderCard(card: typeof scene.cards[number], panel?: PublicationStripBounds) {
     const bounds = panel ? {...card.bounds, x: card.bounds.x - panel.x, y: card.bounds.y - panel.contentTop} : card.bounds;
     const node = card.node;
-    if (!node) return <PlexNodeCard key={card.id} bounds={bounds} semanticRole={card.role}
-      className="kplex-elastic-text-card is-spatial-card" data-publication-occurrence={card.id}
-      data-publication-center={card.center || undefined} role="group" aria-label={compassControls.elasticTextCard} tabIndex={0}
-      onContextMenu={event => {event.preventDefault(); showCardMenu(card.id, event.currentTarget);}}>
-      <header className="kplex-elastic-text-header">
-        <span>{compassControls.elasticTextCard}</span>
-        <PublicationControl icon="ellipsis" label={compassControls.elasticCardActions} aria-haspopup="menu"
-          aria-expanded={cardMenu?.card === card.id} data-publication-card-controls
-          onClick={event => showCardMenu(card.id, event.currentTarget)} />
-      </header>
-      <CanvasTextContent html={canvasTexts.get(card.id) ?? ""} />
-    </PlexNodeCard>;
+    if (!node) {
+      const text = canvasTexts.get(card.id) ?? "";
+      const fold = elastic?.textFolds.get(card.id);
+      return <PlexNodeCard key={card.id} bounds={bounds} semanticRole={card.role}
+        className={"kplex-elastic-text-card is-spatial-card" + (fold?.folded ? " is-text-folded" : "")} data-publication-occurrence={card.id}
+        data-publication-center={card.center || undefined} role="group" aria-label={compassControls.elasticTextCard} tabIndex={0}
+        onContextMenu={event => {event.preventDefault(); showCardMenu(card.id, event.currentTarget);}}>
+        <header className="kplex-elastic-text-header">
+          {fold?.folded ? <CanvasTextContent html={text} summary /> : <span className="kplex-elastic-text-heading">{compassControls.elasticTextCard}</span>}
+          <div className="kplex-publication-text-controls" data-publication-card-controls>
+            {fold && <PublicationControl icon={fold.folded ? "chevron-right" : "chevron-down"}
+              label={fold.folded ? "Unfold canvas-only note" : "Fold canvas-only note"} aria-expanded={!fold.folded}
+              onClick={() => editElastic(current => togglePublishedText(current, card.id))} />}
+            <PublicationControl icon="ellipsis" label={compassControls.elasticCardActions} aria-haspopup="menu"
+              aria-expanded={cardMenu?.card === card.id} onClick={event => showCardMenu(card.id, event.currentTarget)} />
+          </div>
+        </header>
+        {!fold?.folded && <CanvasTextContent html={text} />}
+      </PlexNodeCard>;
+    }
     const icons = publication.manifest?.icons;
     const icon = card.style?.icon != null ? icons?.[card.style.icon] : undefined;
     return <Fragment key={`${card.id}:${node.id}`}><PlexNodeCard bounds={bounds} semanticRole={card.role}

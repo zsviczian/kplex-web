@@ -168,7 +168,8 @@ export function publicationScene(publication: Publication, attention: NodeId, re
   const edges = allEdges.flatMap((edge, index) => {
     const source = cardById.get(edge.source)!, target = cardById.get(edge.target)!;
     const wire = elastic?.edges.get(edge.id);
-    const gatePorts = edge.kind === "semantic" || wire?.role ? [edge.sourcePort, edge.targetPort] as const : undefined;
+    const explicitGate = wire && ("fromSide" in wire || "toSide" in wire);
+    const gatePorts = edge.kind === "semantic" || wire?.role || explicitGate ? [edge.sourcePort, edge.targetPort] as const : undefined;
     const route = publicationElasticRoute(source, target, centered, projection.connectorStyle !== "straight",
       elastic ? gatePorts : [edge.sourcePort, edge.targetPort]);
     if (!route) return [];

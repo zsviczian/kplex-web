@@ -33,6 +33,8 @@ const icons = {
     <circle cx="5" cy="14" r="3" />
   </>,
   "corner-down-left": <><polyline points="9 10 4 15 9 20" /><path d="M20 4v7a4 4 0 0 1-4 4H4" /></>,
+  "chevron-down": <path d="m6 9 6 6 6-6" />,
+  "chevron-right": <path d="m9 6 6 6-6 6" />,
   "minus": <><path d="M5 12h14" /></>,
   "plus": <><path d="M5 12h14" /><path d="M12 5v14" /></>,
   "maximize": <>
