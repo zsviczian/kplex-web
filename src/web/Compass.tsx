@@ -10,6 +10,7 @@ import {compassControls, readerThemeControls} from "../lang/webPublication";
 import {bindHoverHighlight, HoverHighlight} from "../ui/components/hoverHighlight";
 import {PlexArrowMarkers, PlexConnectorLabel, PlexConnectorStroke, PlexGate, PlexNodeCard, PlexNodeLabel, PlexNodeText, plexMarker} from "../ui/features/PlexPaint";
 import {sanitizePublicationContent} from "../ui/features/publicationContent";
+import {youtubeEmbed} from "../ui/features/urlEmbed";
 import {shortPublicationId, type Publication} from "./publication";
 import type {PublicationResources} from "./resources";
 import {publicationAddress, type PublicationLocation, usePublicationNavigation} from "./navigation";
@@ -36,20 +37,55 @@ import {elasticMovementPositions, planElasticMovement, type ElasticMovementDepth
 type Camera = ViewPoint & {scale: number};
 type Pointer = ViewPoint & {inStrip: boolean};
 
-/** Canvas text has no file or resource authority in the reader. */
+/** Admit only the canonical player link emitted by the canvas publisher. Keep a watch link for offline use. */
+function bindCanvasVideo(link: HTMLAnchorElement, protocol: string | undefined): void {
+  const match = /^https:\/\/www\.youtube\.com\/embed\/([A-Za-z0-9_-]{11})(?:\?|$)/.exec(link.href);
+  const player = match && youtubeEmbed(link.href);
+  if (!match || !player) {link.removeAttribute("href");return;}
+  const title = link.textContent?.trim() || "YouTube";
+  const watch = new URL("https://www.youtube.com/watch");
+  watch.searchParams.set("v", match[1]);
+  const start = new URL(player.url).searchParams.get("start");
+  if (start) watch.searchParams.set("t", start);
+  link.href = watch.href;
+  link.target = "_blank";
+  if (protocol !== "https:" && protocol !== "http:") return;
+  link.dataset.publicationCanvasVideo = "true";
+  link.addEventListener("click", /** Start a third-party player only on explicit interaction. */ event => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || !link.dataset.publicationCanvasVideo) return;
+    event.preventDefault();
+    delete link.dataset.publicationCanvasVideo;
+    const frame = link.ownerDocument.createElement("iframe");
+    frame.className = "kplex-publication-web-frame kplex-publication-video-frame";
+    frame.title = title;
+    if (player.aspectRatio) frame.style.aspectRatio = String(player.aspectRatio);
+    frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-presentation");
+    frame.setAttribute("allow", "encrypted-media; picture-in-picture");
+    frame.allowFullscreen = true;
+    frame.referrerPolicy = "strict-origin-when-cross-origin";
+    frame.src = player.url;
+    link.before(frame);
+  });
+}
+
+/** Canvas text can display approved player links without acquiring vault resources. */
 function CanvasTextContent({html, summary = false}: {html: string; summary?: boolean}) {
   const content = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const root = content.current;
     if (!root) return;
     const fragment = sanitizePublicationContent(html, root.ownerDocument, {
-      nodeIds: new Set(), assetPaths: new Set(), allowExternalLinks: false,
+      nodeIds: new Set(), assetPaths: new Set(), allowExternalLinks: !summary,
     });
     if (summary) {
       const firstBlock = fragment.firstElementChild?.textContent ?? fragment.textContent;
       const firstLine = firstBlock?.trim().split(/\r?\n/, 1)[0].slice(0, 160);
       root.textContent = firstLine ? firstLine + "…" : compassControls.elasticTextCard;
-    } else root.replaceChildren(fragment);
+    } else {
+      const protocol = root.ownerDocument.location?.protocol;
+      fragment.querySelectorAll<HTMLAnchorElement>("a[href]").forEach(link => bindCanvasVideo(link, protocol));
+      root.replaceChildren(fragment);
+    }
   }, [html, summary]);
   return summary ? <div ref={content} className="kplex-elastic-text-heading" />
     : <div ref={content} className="kplex-elastic-text-content kplex-publication-prose" data-publication-text-content tabIndex={0} />;

@@ -102,14 +102,16 @@
   font-weight: 600;
 }
 .kplex-publication [data-publication-elastic] .kplex-thought {
+  cursor: pointer;
   font-weight: 400;
 }
 .kplex-publication [data-publication-elastic] .kplex-thought.is-selected {
   font-weight: 650;
 }
-.kplex-publication .is-publication-moving { cursor: grabbing; }
+.kplex-publication [data-publication-elastic] .is-publication-moving { cursor: grabbing; }
 .kplex-publication .kplex-thought.is-publication-moving + .kplex-publication-card-controls { visibility: hidden; }
-.kplex-publication .kplex-elastic-text-header { justify-content: space-between; }
+.kplex-publication .kplex-elastic-text-header { justify-content: space-between; cursor: pointer; }
+.kplex-publication .kplex-elastic-text-content [data-publication-canvas-video]::before { content: "\25b6\00a0"; }
 .kplex-publication-text-controls { display: flex; flex: none; align-items: center; gap: 4px; }
 .kplex-publication .kplex-elastic-text-content { touch-action: pan-y; overscroll-behavior: contain; }
 .kplex-publication .kplex-elastic-text-content > :first-child { margin-block-start: 0; }
