@@ -11,6 +11,7 @@ import {publicationMediaScope, type PublicationResources} from "./resources";
 import type {SidecarDock} from "../core/plex/publicationCanvas";
 import {PublicationGitHubPreview} from "./PublicationGitHubPreview";
 import {PublicationControl} from "./PublicationControl";
+import {canEmbedPublicationYouTube, publicationYouTubeFrame} from "./publicationVideo";
 
 const svgNamespace = "http://www.w3.org/2000/svg";
 /** Find a sanitized note fragment in this slot only. */
@@ -37,9 +38,7 @@ export function PublicationSidecar({publication, resources, location, id, conten
   const webUrl = node.kind === "url" ? node.url : undefined;
   const github = useMemo(() => githubPage(webUrl), [webUrl]);
   const youtube = useMemo(() => webUrl ? youtubeEmbed(webUrl) : null, [webUrl]);
-  // The player requires a site referrer and its own origin. Direct file exports can still link to it.
-  const canEmbedYouTube = youtube && ["https:", "http:"].includes(resources.siteURL.protocol)
-    && new URL(youtube.url).origin !== resources.siteURL.origin;
+  const canEmbedYouTube = youtube && canEmbedPublicationYouTube(resources, youtube);
 
   useEffect(() => {
     const slot = content.current;
@@ -138,10 +137,8 @@ export function PublicationSidecar({publication, resources, location, id, conten
         {!github && !youtube && <p>{compassControls.webFrameHelp}</p>}
       </div>
       {github ? <PublicationGitHubPreview key={webUrl} page={github} />
-        : youtube ? canEmbedYouTube && <iframe key={youtube.url} className="kplex-publication-web-frame kplex-publication-video-frame"
-          title={node.title} src={youtube.url} style={{aspectRatio: youtube.aspectRatio ?? undefined}}
-          sandbox="allow-scripts allow-same-origin allow-presentation" referrerPolicy="strict-origin-when-cross-origin"
-          allow="encrypted-media; picture-in-picture" allowFullScreen />
+        : youtube ? canEmbedYouTube && <iframe key={youtube.url} {...publicationYouTubeFrame}
+          title={node.title} src={youtube.url} style={{aspectRatio: youtube.aspectRatio ?? undefined}} />
         : <iframe key={webUrl} className="kplex-publication-web-frame" title={node.title} src={webUrl}
           sandbox="allow-scripts" referrerPolicy="no-referrer" />}
     </> : <>

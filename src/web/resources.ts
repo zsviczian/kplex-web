@@ -68,7 +68,7 @@ export function publicationResources(owner: ResourceOwner, publicationUrl: URL, 
     if (checksum !== descriptor.sha256) throw new Error("Publication resource checksum mismatch");
     return value;
   }
-  return {siteURL, assetPaths, bytes, nodeAddress, has: (path: string) => byPath.has(path),
+  return {siteURL, isOffline: embedded !== undefined, assetPaths, bytes, nodeAddress, has: (path: string) => byPath.has(path),
     /** Decode public text as UTF-8 without accepting malformed replacement data. */
     async text(path: string, signal: AbortSignal): Promise<string> {
       return new TextDecoder("utf-8", {fatal: true}).decode(await bytes(path, signal));

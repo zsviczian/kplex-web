@@ -24,6 +24,7 @@ import {usePublicationMotion} from "./publicationMotion";
 import {PublicationScrollStrip, stripScrollSelector} from "./PublicationScrollStrip";
 import {PublicationTools} from "./PublicationTools";
 import {PublicationSidecar} from "./PublicationSidecar";
+import {canEmbedPublicationYouTube, publicationYouTubeFrame} from "./publicationVideo";
 import {lateralDockMinWidth, PublicationWorkspace} from "./PublicationWorkspace";
 import {publicationCardBounds, publicationEdgeRoute, publicationScene, type PublicationScrollOffsets, type PublicationStripBounds} from "./scene";
 import {readPublicationTheme, selectPublicationTheme} from "./theme";
@@ -38,7 +39,7 @@ type Camera = ViewPoint & {scale: number};
 type Pointer = ViewPoint & {inStrip: boolean};
 
 /** Admit only the canonical player link emitted by the canvas publisher. Keep a watch link for offline use. */
-function bindCanvasVideo(link: HTMLAnchorElement, protocol: string | undefined): void {
+function bindCanvasVideo(link: HTMLAnchorElement, document: Document, resources: PublicationResources | undefined): void {
   const match = /^https:\/\/www\.youtube\.com\/embed\/([A-Za-z0-9_-]{11})(?:\?|$)/.exec(link.href);
   const player = match && youtubeEmbed(link.href);
   if (!match || !player) {link.removeAttribute("href");return;}
@@ -50,27 +51,20 @@ function bindCanvasVideo(link: HTMLAnchorElement, protocol: string | undefined):
   link.href = watch.href;
   link.target = "_blank";
   link.rel = "noopener noreferrer";
-  const hosted = protocol === "https:" || protocol === "http:";
-  const watchLabel = title === "YouTube" ? compassControls.canvasWatchYouTube : title;
-  link.textContent = hosted && title === "YouTube" ? compassControls.canvasPlayYouTube : watchLabel;
-  link.dataset.publicationCanvasVideo = hosted ? "true" : "link";
-  if (!hosted) return;
-  link.addEventListener("click", /** Start a third-party player only on explicit interaction. */ event => {
-    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || link.dataset.publicationCanvasVideo !== "true") return;
-    event.preventDefault();
-    link.dataset.publicationCanvasVideo = "link";
-    link.textContent = watchLabel;
-    const frame = link.ownerDocument.createElement("iframe");
-    frame.className = "kplex-publication-web-frame kplex-publication-video-frame";
-    frame.title = title;
-    if (player.aspectRatio) frame.style.aspectRatio = String(player.aspectRatio);
-    frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-presentation");
-    frame.setAttribute("allow", "encrypted-media; picture-in-picture");
-    frame.allowFullscreen = true;
-    frame.referrerPolicy = "strict-origin-when-cross-origin";
-    frame.src = player.url;
-    link.before(frame);
-  });
+  link.textContent = title === "YouTube" ? compassControls.canvasWatchYouTube : title;
+  link.dataset.publicationCanvasVideo = "link";
+  if (!canEmbedPublicationYouTube(resources, player)) return;
+  const frame = document.createElement("iframe");
+  frame.className = publicationYouTubeFrame.className;
+  frame.title = title;
+  frame.loading = "lazy";
+  if (player.aspectRatio) frame.style.aspectRatio = String(player.aspectRatio);
+  frame.setAttribute("sandbox", publicationYouTubeFrame.sandbox);
+  frame.allow = publicationYouTubeFrame.allow;
+  frame.allowFullscreen = publicationYouTubeFrame.allowFullScreen;
+  frame.referrerPolicy = publicationYouTubeFrame.referrerPolicy;
+  frame.src = player.url;
+  link.before(frame);
 }
 
 /** Render only verified publication media and the supported public video link. */
@@ -87,8 +81,7 @@ function CanvasTextContent({html, summary = false, resources}: {html: string; su
       const firstLine = firstBlock?.trim().split(/\r?\n/, 1)[0].slice(0, 160);
       root.textContent = firstLine ? firstLine + "…" : compassControls.elasticTextCard;
     } else {
-      const protocol = root.ownerDocument.location?.protocol;
-      fragment.querySelectorAll<HTMLAnchorElement>("a[href]").forEach(link => bindCanvasVideo(link, protocol));
+      fragment.querySelectorAll<HTMLAnchorElement>("a[href]").forEach(link => bindCanvasVideo(link, root.ownerDocument, resources));
       root.replaceChildren(fragment);
       if (!resources || !root.ownerDocument.defaultView) return;
       const media = publicationMediaScope(root.ownerDocument.defaultView, resources);

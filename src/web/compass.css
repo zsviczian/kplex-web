@@ -123,6 +123,13 @@
 }
 .kplex-publication .kplex-elastic-text-content [data-publication-canvas-video]::before { content: "\25b6"; }
 .kplex-publication .kplex-elastic-text-content img { max-width: 100%; height: auto; }
+.kplex-publication .kplex-elastic-text-content .kplex-publication-video-frame {
+  display: block;
+  width: 100%;
+  height: auto;
+  min-height: 0;
+  margin-block: 0.35em;
+}
 .kplex-publication-text-controls { display: flex; flex: none; align-items: center; gap: 4px; }
 .kplex-publication .kplex-elastic-text-content { touch-action: pan-y; overscroll-behavior: contain; }
 .kplex-publication .kplex-elastic-text-content > :first-child { margin-block-start: 0; }
