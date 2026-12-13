@@ -9,13 +9,15 @@ const root = new URL("../", import.meta.url);
 const {relativeInput} = JSON.parse(await readFile(new URL("dist-web/build-input.json", root), "utf8"));
 const result = await build({stdin: {resolveDir: fileURLToPath(new URL(relativeInput, root)), contents: `
   export {preparePublishedElastic, elasticPublicationWindow, publicationPins, initialPublishedElastic,
-    expandPublishedElastic, hidePublishedElastic, movePublishedElastic} from "./src/web/elasticPublication";
+    expandPublishedElastic, hidePublishedElastic, movePublishedElastic, resizePublishedElastic, togglePublishedText} from "./src/web/elasticPublication";
   export {publicationAddress, readPublicationAddress} from "./src/web/navigation";
   export {readPublication} from "./src/web/publication";
   export {publicationScene} from "./src/web/scene";
+  export {elasticResizeDirections, resizedElasticBounds} from "./src/web/elasticDrag";
 `}, bundle: true, platform: "node", format: "esm", write: false});
 const {preparePublishedElastic, elasticPublicationWindow, publicationPins, initialPublishedElastic,
-  expandPublishedElastic, hidePublishedElastic, movePublishedElastic, publicationAddress, readPublicationAddress, readPublication, publicationScene} =
+  expandPublishedElastic, hidePublishedElastic, movePublishedElastic, resizePublishedElastic, togglePublishedText,
+  elasticResizeDirections, resizedElasticBounds, publicationAddress, readPublicationAddress, readPublication, publicationScene} =
   await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString("base64")}`);
 
 const entry = "10000000-0000-4000-8000-000000000001";
@@ -96,6 +98,43 @@ test("saved semantic cross-links follow the toggle and can become discovery conn
   assert.deepEqual(sceneFor(initial, true).edges.map(({crossLink, stroke}) => [crossLink, stroke]), [[true, "#aabbcc"]]);
   const expanded = expandPublishedElastic(withCrossLink, hidePublishedElastic(initial, "b"), "a");
   assert.deepEqual(sceneFor(expanded, false).edges.map(({source, target, crossLink}) => [source, target, crossLink]), [["a", "b", false]]);
+});
+
+test("resizing preserves opposite edges and uses the committed bounds for routing and fit", () => {
+  const initial = initialPublishedElastic(canvas);
+  const start = {x: 150, y: 100, width: 112, height: 28};
+  const next = resizedElasticBounds(start, {x: -50, y: -30}, elasticResizeDirections.nw, false);
+  assert.deepEqual(next, {x: 125, y: 85, width: 162, height: 58});
+  assert.equal(resizePublishedElastic(initial, "a", start, start), initial);
+  const resized = resizePublishedElastic(initial, "a", start, next);
+  const elastic = preparePublishedElastic(canvas, publication, resized);
+  const scene = publicationScene(publication, entry, true, "elastic", undefined, false, undefined, elastic);
+  assert.deepEqual(scene.cardById.get("a").bounds, next);
+  assert.deepEqual(elastic.bounds, {x: 44, y: 56, width: 462, height: 58});
+  assert.deepEqual(elastic.spatial.within({x: 44, y: 56, width: 1, height: 1}), ["a"]);
+  const widened = resizePublishedElastic(initial, "a", start,
+    resizedElasticBounds(start, {x: 50, y: 0}, elasticResizeDirections.e, false));
+  const routed = publicationScene(publication, entry, true, "elastic", undefined, false, undefined,
+    preparePublishedElastic(canvas, publication, widened));
+  assert.equal(routed.edges[0].route.d, "M 256 100 L 394 100");
+  assert.deepEqual(initial.document.members.get("a").position, {x: 150, y: 100});
+  assert.equal(initial.cardSizes.size, 0);
+});
+
+test("text card resizing respects folding and keeps the expanded size across fold toggles", () => {
+  const text = {id: "comment", html: "<p>Public note</p>", x: 300, y: -200, width: 260, height: 160,
+    fold: {height: 40, folded: false}};
+  const annotated = {...canvas, cards: [...canvas.cards, text]};
+  const initial = initialPublishedElastic(annotated);
+  const next = resizedElasticBounds(text, {x: -1000, y: -1000}, elasticResizeDirections.se, true);
+  assert.deepEqual(next, {x: 234, y: -232, width: 128, height: 96});
+  const resized = resizePublishedElastic(initial, text.id, text, next);
+  const folded = togglePublishedText(resized, text.id);
+  assert.equal(resizePublishedElastic(folded, text.id, text, next), folded);
+  assert.equal(preparePublishedElastic(annotated, publication, folded).document.members.get(text.id).textCard.height, 40);
+  const unfolded = preparePublishedElastic(annotated, publication, togglePublishedText(folded, text.id));
+  assert.deepEqual(unfolded.document.members.get(text.id).textCard, {markdown: "", width: 128, height: 96});
+  assert.equal(initial.document.members.get(text.id).textCard.height, 160);
 });
 
 test("hosted and offline public note links retain the named canvas only for its members", () => {

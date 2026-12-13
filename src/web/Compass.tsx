@@ -30,9 +30,9 @@ import {publicationCardBounds, publicationEdgeRoute, publicationScene, type Publ
 import {readPublicationTheme, selectPublicationTheme} from "./theme";
 import type {PublicationThemeMode} from "../core/plex/publicationTheme";
 import {elasticPublicationWindow, expandPublishedElastic, hidePublishedElastic, initialPublishedElastic, movePublishedElastic,
-  preparePublishedElastic, publicationPins, publishedElasticCanExpand, publishedElasticCanvas, publishedElasticEntry, temporaryPublicationCanvas, togglePublishedText,
+  preparePublishedElastic, publicationPins, publishedElasticCanExpand, publishedElasticCanvas, publishedElasticEntry, resizePublishedElastic, temporaryPublicationCanvas, togglePublishedText,
   type PublicationPin, type ReaderElasticEdits} from "./elasticPublication";
-import {beginElasticDrag} from "./elasticDrag";
+import {beginElasticDrag, beginElasticResize, elasticResizeDirections, resizedElasticBounds} from "./elasticDrag";
 import {elasticMovementPositions, planElasticMovement, type ElasticMovementDepth, type ElasticMovementItem} from "../core/plex/views/elastic/document";
 
 type Camera = ViewPoint & {scale: number};
@@ -105,8 +105,12 @@ function CanvasTextContent({html, summary = false, resources}: {html: string; su
 type ElasticDrag = {canvas: string; card: string; pointer: number; origin: ViewPoint; scale: number; depth: ElasticMovementDepth;
   edits: ReaderElasticEdits | undefined; plan?: readonly ElasticMovementItem[];
   preview?: ReturnType<typeof beginElasticDrag>; delta?: ViewPoint};
+type ElasticResize = {canvas: string; card: string; pointer: number; origin: ViewPoint; scale: number; start: ViewRect;
+  direction: ViewPoint; text: boolean; edits: ReaderElasticEdits | undefined; preview: ReturnType<typeof beginElasticResize>};
 type HoverTarget = {occurrence: string; port?: string};
 const directionalKeys = {ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1]} as const;
+const resizeShortcut = "Shift+ArrowLeft Shift+ArrowRight Shift+ArrowUp Shift+ArrowDown";
+const resizeEdges = Object.keys(elasticResizeDirections) as (keyof typeof elasticResizeDirections)[];
 const shortcuts = {back: "Alt+ArrowLeft", forward: "Alt+ArrowRight", sidecar: "Alt+Shift+S"} as const;
 const stripLabels = {left: compassControls.friends, right: compassControls.challengers, sibling: compassControls.siblings};
 const toolbarThemes = [["light", readerThemeControls.light, "sun"], ["dark", readerThemeControls.dark, "moon"],
@@ -184,6 +188,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   const manuallyMoved = useRef(false);
   const pointerState = useRef<{points: Map<number, Pointer>; origin: Pointer | null; moved: boolean}>({points: new Map(), origin: null, moved: false});
   const elasticDrag = useRef<ElasticDrag | undefined>(undefined);
+  const elasticResize = useRef<ElasticResize | undefined>(undefined);
   const focusCenter = useRef(false);
   const captionId = useId();
   const sidecarToggle = useRef<HTMLButtonElement>(null);
@@ -408,6 +413,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
       focusCenter.current = false;
     }
     const onWheel = (event: WheelEvent) => {
+      if (elasticResize.current) {event.preventDefault(); return;}
       if (withinStrip(event, element) || event.target instanceof Element && event.target.closest("[data-publication-text-content]")) return;
       event.preventDefault();
       const anchor = position(element, event.clientX, event.clientY);
@@ -442,6 +448,11 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     elasticDrag.current?.preview?.dispose();
     elasticDrag.current = undefined;
   }, [namedCanvas]);
+
+  useLayoutEffect(() => () => {
+    elasticResize.current?.preview?.dispose();
+    elasticResize.current = undefined;
+  }, [scene]);
 
   /** Start a temporary exploration without writing a Canvas identity to the public address. */
   function startExploration(id: NodeId): void {
@@ -590,6 +601,19 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   /** Keep graph shortcuts while a focused column supports native scrolling keys. */
   function onKey(event: ReactKeyboardEvent<HTMLDivElement>) {
     if (event.altKey) return;
+    const direction = directionalKeys[event.key as keyof typeof directionalKeys];
+    if (elastic && event.shiftKey && !event.ctrlKey && !event.metaKey && direction) {
+      const target = event.target as HTMLElement;
+      const id = target.dataset.publicationOccurrence;
+      const card = id && scene.cardById.get(id);
+      if (card && !elastic.textFolds.get(card.id)?.folded && !elasticResize.current && !pointerState.current.points.size) {
+        event.preventDefault();
+        const [x, y] = direction;
+        const next = resizedElasticBounds(card.bounds, {x: 12 * x, y: 12 * y}, elasticResizeDirections.se, !card.node);
+        editElastic(current => resizePublishedElastic(current, card.id, card.bounds, next));
+        return;
+      }
+    }
     if (event.target === event.currentTarget && (event.key === "ContextMenu" || event.shiftKey && event.key === "F10")) {
       event.preventDefault();
       const {left, top} = event.currentTarget.getBoundingClientRect();
@@ -624,7 +648,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   /** Track the physical gate under the pointer separately from its card. */
   function onPointerOver(event: ReactPointerEvent<HTMLDivElement>) {
     const Element = event.currentTarget.ownerDocument.defaultView?.Element;
-    if (!Element || !(event.target instanceof Element) || pointerState.current.points.size) return;
+    if (!Element || !(event.target instanceof Element) || pointerState.current.points.size || elasticResize.current) return;
     const occurrence = event.target.closest("[data-publication-occurrence]")?.getAttribute("data-publication-occurrence");
     const port = event.target.closest("[data-kplex-gate]")?.getAttribute("data-kplex-gate") ?? undefined;
     if (occurrence) hover.current?.enter({occurrence, port}, event);
@@ -633,7 +657,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
 
   /** Take over from an independently scrolling column only when a second finger joins. */
   function onPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || elasticResize.current) return;
     if (canvasMenu) setCanvasMenu(null);
     if (addressMenu) setAddressMenu(null);
     if (cardMenu) setCardMenu(null);
@@ -641,6 +665,22 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     if (!state.points.size) state.moved = false;
     const target = event.target as Element;
     if (target.closest("[data-publication-card-controls]")) return;
+    const handle = target.closest<HTMLElement>("[data-publication-resize]");
+    if (handle) {
+      const direction = elasticResizeDirections[handle.dataset.publicationResize as keyof typeof elasticResizeDirections];
+      const element = handle.closest<HTMLElement>("[data-publication-occurrence]");
+      const card = element && scene.cardById.get(element.dataset.publicationOccurrence ?? "");
+      if (!namedCanvas || !card || !direction || state.points.size) return;
+      event.preventDefault();
+      element.focus({preventScroll: true});
+      state.moved = true;
+      capturePointer(event.currentTarget, event.pointerId);
+      hover.current?.clear();
+      elasticResize.current = {canvas: namedCanvas.id, card: card.id, edits, pointer: event.pointerId, direction,
+        origin: {x: event.clientX, y: event.clientY}, scale: camera.current.scale, start: card.bounds, text: !card.node,
+        preview: beginElasticResize(event.currentTarget, scene, card.id)};
+      return;
+    }
     const textScroll = target.closest("[data-publication-text-content]");
     const inStrip = withinStrip(event, event.currentTarget) || Boolean(textScroll && event.pointerType === "touch");
     if (inStrip && event.pointerType !== "touch") return;
@@ -668,8 +708,18 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     try {element.setPointerCapture(id);} catch { /* Continue with events delivered by native capture. */ }
   }
 
+  function resizedAtPointer(resize: ElasticResize, event: ReactPointerEvent<HTMLDivElement>): ViewRect {
+    const delta = {x: (event.clientX - resize.origin.x) / resize.scale, y: (event.clientY - resize.origin.y) / resize.scale};
+    return resizedElasticBounds(resize.start, delta, resize.direction, resize.text);
+  }
+
   /** Move the camera around the current contact midpoint while retaining native one-finger scroll. */
   function onPointerMove(event: ReactPointerEvent<HTMLDivElement>) {
+    const resize = elasticResize.current;
+    if (resize?.pointer === event.pointerId) {
+      resize.preview?.move(resizedAtPointer(resize, event));
+      return;
+    }
     const state = pointerState.current;
     const current = state.points.get(event.pointerId);
     if (!current) return;
@@ -709,6 +759,15 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   }
 
   function onPointerEnd(event: ReactPointerEvent<HTMLDivElement>) {
+    const resize = elasticResize.current;
+    if (resize?.pointer === event.pointerId) {
+      elasticResize.current = undefined;
+      resize.preview?.dispose();
+      if (event.type === "pointerup" && resize.canvas === namedCanvas?.id) {
+        const next = resizedAtPointer(resize, event);
+        editElastic((current, existing) => existing === resize.edits ? resizePublishedElastic(current, resize.card, resize.start, next) : current);
+      }
+    }
     pointerState.current.points.delete(event.pointerId);
     if (elasticDrag.current?.pointer === event.pointerId) finishCardDrag(event.type === "pointerup");
   }
@@ -742,12 +801,14 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   function renderCard(card: typeof scene.cards[number], panel?: PublicationStripBounds) {
     const bounds = panel ? {...card.bounds, x: card.bounds.x - panel.x, y: card.bounds.y - panel.contentTop} : card.bounds;
     const node = card.node;
+    const fold = elastic?.textFolds.get(card.id);
+    const handles = elastic && !fold?.folded && resizeEdges.map(edge => <span key={edge} aria-hidden="true" data-publication-resize={edge} />);
     if (!node) {
       const text = canvasTexts.get(card.id) ?? "";
-      const fold = elastic?.textFolds.get(card.id);
       return <PlexNodeCard key={card.id} bounds={bounds} semanticRole={card.role}
         className={"kplex-elastic-text-card is-spatial-card" + (fold?.folded ? " is-text-folded" : "")} data-publication-occurrence={card.id}
         data-publication-center={card.center || undefined} role="group" aria-label={compassControls.elasticTextCard} tabIndex={0}
+        aria-keyshortcuts={handles ? resizeShortcut : undefined}
         onContextMenu={event => {event.preventDefault(); showCardMenu(card.id, event.currentTarget);}}>
         <header className="kplex-elastic-text-header">
           {fold?.folded ? <CanvasTextContent html={text} summary /> : <span className="kplex-elastic-text-heading">{compassControls.elasticTextCard}</span>}
@@ -760,6 +821,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
           </div>
         </header>
         {!fold?.folded && <CanvasTextContent html={text} resources={resources} />}
+        {handles}
       </PlexNodeCard>;
     }
     const icons = publication.manifest?.icons;
@@ -770,6 +832,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
         elastic && !elastic.presentation.alwaysShowGates ? "has-contextual-gates" : ""].filter(Boolean).join(" ")}
       data-publication-node={node.id} data-publication-occurrence={card.id} data-publication-center={card.center || undefined}
       role="button" tabIndex={0} aria-label={node.name} aria-current={card.center || undefined}
+      aria-keyshortcuts={handles ? resizeShortcut : undefined}
       style={{fontSize: card.fontSize, backgroundColor: card.style?.fill, borderColor: card.style?.stroke, color: card.style?.color,
         ...(elastic ? {borderRadius: card.radius, borderWidth: card.style.strokeWidth} : {}),
         "--kplex-gate-size": `${card.gateSize}px`, "--kplex-gate-fill": card.style?.gate} as CSSProperties}
@@ -793,9 +856,10 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
       {card.gates.map(/** Gates describe this card's published incidence. */ ({side, count}) =>
         <PlexGate key={side} side={side} connected={count > 0} count={count ? String(count) : null}
           highlighted={highlightedEdges.size > 0 && hovered?.occurrence === card.id && hovered.port === side} aria-hidden="true" />)}
+      {handles}
     </PlexNodeCard>
     {elastic && <div className="kplex-publication-card-controls" data-publication-card-controls
-      style={{left: bounds.x + bounds.width / 2 - 12, top: bounds.y + bounds.height / 2 - 10}}>
+      style={{left: bounds.x + bounds.width / 2 - 12, top: bounds.y + bounds.height / 2 + 3}}>
       {publishedElasticCanExpand(publication, elasticVisible, node.id) &&
         <PublicationControl icon="plus" data-publication-expand-card={card.id} label={compassControls.elasticAddNeighbors}
           onClick={() => editElastic(current => expandPublishedElastic(publication, current, card.id))} />}

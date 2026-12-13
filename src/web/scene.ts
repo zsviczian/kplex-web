@@ -69,7 +69,7 @@ export function publicationScene(publication: Publication, attention: NodeId, re
     elasticDocument = {...elasticDocument, localEdges, suppressedEdges};
   }
   const projection = elastic && elasticDocument ? definition.project({attention, read, maximum: ELASTIC_LIMITS.scene, state: null,
-    document: {document: elasticDocument, retained: [elastic.entry], viewport: elasticWindow, showCrossLinks},
+    document: {document: elasticDocument, retained: [elastic.entry], viewport: elasticWindow, spatial: elastic.spatial, showCrossLinks},
     configuration: {status: "available", values: elastic.presentation}})
     : definition.project({attention, read, maximum: appearance?.maximum ?? 100,
       ...(mindMap ? {layoutRoot: attention, state: mindMapState} : {state: {renderSiblings},
@@ -99,7 +99,7 @@ export function publicationScene(publication: Publication, attention: NodeId, re
     const base = nodeSize(node.name, styleFont, typography, centerGeometry, node.maxLabelLength);
     if ((elastic ? published?.style?.icon : style.icon) != null) base.width += centerGeometry ? 22 : 17;
     const measuredSize = siblingNodeSize(base, scale, styleFont * scale, typography);
-    const size = elastic ? publishedElasticSize(publication, node.id, node.name) : measuredSize;
+    const size = elastic ? elastic.cardSizes.get(occurrence.id) ?? publishedElasticSize(publication, node.id, node.name) : measuredSize;
     return {occurrence, node, center, fontSize, style, gateSize: gateDiameter({gateRadius: gateRadius * scale}),
       measurement: {id: occurrence.id, ...size, expandedWidth: size.width, expandedReserve: 0, mini: null, envelope: null,
         controlReserve: occurrence.branch?.canExpand ? {right: 0, bottom: 23} : undefined}};

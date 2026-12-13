@@ -4,9 +4,9 @@ import {LinkDirection} from "../core/graph/relations";
 import type {PublishedElasticCanvas, PublishedElasticEdge} from "../core/plex/publication";
 import {nodeSize} from "../core/plex/nodeGeometry";
 import type {ViewPoint, ViewRect} from "../core/plex/views/contracts";
-import {createElasticDocument, ELASTIC_LIMITS, ELASTIC_RELATION_ROLES, elasticMemberByNodeId, expandElasticFrontier,
-  moveElasticMembers, type ElasticDocument, type ElasticMember} from "../core/plex/views/elastic/document";
-import type {ElasticSize} from "../core/plex/views/elastic/spatial";
+import {createElasticDocument, elasticSpatialIndex, ELASTIC_LIMITS, ELASTIC_RELATION_ROLES, elasticMemberByNodeId, expandElasticFrontier,
+  moveElasticMembers, updateElasticTextCardLayout, type ElasticDocument, type ElasticMember} from "../core/plex/views/elastic/document";
+import {validElasticPosition, type ElasticSize, type ElasticSpatialIndex} from "../core/plex/views/elastic/spatial";
 import {elasticSemanticEdgeId} from "../core/plex/views/elastic/definition";
 import type {Publication} from "./publication";
 
@@ -16,12 +16,15 @@ export type ReaderElasticCanvas = Readonly<{
   entry: string;
   bounds: ViewRect;
   textFolds: ReaderElasticEdits["textFolds"];
+  cardSizes: ReaderElasticEdits["cardSizes"];
+  spatial?: ElasticSpatialIndex;
   presentation: Pick<PublishedElasticCanvas, "connectFromGates" | "curvedConnectors" | "alwaysShowGates">;
 }>;
 
 type TextFold = Readonly<{height: number; folded: boolean}>;
 export type ReaderElasticEdits = Readonly<{
   document: ElasticDocument; hidden: ReadonlySet<string>; textFolds: ReadonlyMap<string, TextFold>;
+  cardSizes: ReadonlyMap<string, ElasticSize>;
 }>;
 
 /** Reuse the desktop's thought measurements rather than the native Canvas preview box. */
@@ -91,7 +94,7 @@ export function initialPublishedElastic(canvas: PublishedElasticCanvas): ReaderE
   const document = {...createElasticDocument(), members, seeds: new Set(members.keys()),
     localEdges: new Map(canvas.edges.map(edge => [edge.id, {...edge, direction: localDirection(edge)}])),
     suppressedEdges: new Set(canvas.edges.flatMap(edge => edge.role ? [elasticSemanticEdgeId(edge.from, edge.to, edge.role, edge.label)] : []))};
-  return {document, hidden: new Set(), textFolds};
+  return {document, hidden: new Set(), textFolds, cardSizes: new Map()};
 }
 
 /** Use the author's collapsed height for both visual bounds and collision-aware exploration. */
@@ -115,7 +118,7 @@ export function preparePublishedElastic(canvas: PublishedElasticCanvas, publicat
     if (edits.hidden.has(member.id)) continue;
     const node = member.nodeId && publication.nodes.get(member.nodeId);
     const textCard = presentedText(member, edits);
-    const size = textCard ?? (node ? publishedElasticSize(publication, node.id, node.name) : undefined);
+    const size = textCard ?? edits.cardSizes.get(member.id) ?? (node ? publishedElasticSize(publication, node.id, node.name) : undefined);
     if (!size) continue;
     const {x, y} = member.position, {width, height} = size;
     members.set(member.id, textCard === member.textCard ? member : {...member, textCard});
@@ -128,6 +131,7 @@ export function preparePublishedElastic(canvas: PublishedElasticCanvas, publicat
   const entry = members.has(canvas.entry) ? canvas.entry : members.keys().next().value ?? canvas.entry;
   const {connectFromGates, curvedConnectors, alwaysShowGates} = canvas;
   return {document, edges: new Map(canvas.edges.map(edge => [edge.id, edge])), entry, textFolds: edits.textFolds,
+    cardSizes: edits.cardSizes, spatial: edits.cardSizes.size ? elasticSpatialIndex(document, edits.cardSizes) : undefined,
     bounds: {x: left, y: top, width: right - left, height: bottom - top}, presentation: {connectFromGates, curvedConnectors, alwaysShowGates}};
 }
 
@@ -151,7 +155,8 @@ export function expandPublishedElastic(publication: Publication, edits: ReaderEl
       if (existing && !hidden.delete(existing.id)) continue;
       offered.add(node.id);
       remaining--;
-      candidates.push({id: existing?.id ?? `reader-${node.id}`, nodeId: node.id, size: publishedElasticSize(publication, node.id, node.name)});
+      const id = existing?.id ?? `reader-${node.id}`;
+      candidates.push({id, nodeId: node.id, size: edits.cardSizes.get(id) ?? publishedElasticSize(publication, node.id, node.name)});
     }
     return candidates.length ? [{role, candidates, cursor: 0, complete: false}] : [];
   });
@@ -161,7 +166,7 @@ export function expandPublishedElastic(publication: Publication, edits: ReaderEl
     const {id, nodeId: node} = member;
     const textCard = presentedText(member, edits);
     const page = node && publication.nodes.get(node);
-    if (page) measurements.set(id, publishedElasticSize(publication, page.id, page.name));
+    if (page) measurements.set(id, edits.cardSizes.get(id) ?? publishedElasticSize(publication, page.id, page.name));
     if (textCard) measurements.set(id, textCard);
   }
   const document = expandElasticFrontier(edits.document, sourceId, pages, measurements);
@@ -173,6 +178,22 @@ export function expandPublishedElastic(publication: Publication, edits: ReaderEl
 export function movePublishedElastic(edits: ReaderElasticEdits, positions: ReadonlyMap<string, ViewPoint>): ReaderElasticEdits {
   const document = moveElasticMembers(edits.document, positions);
   return document === edits.document ? edits : {...edits, document};
+}
+
+/** Set the size and center together so the opposite resize edge stays fixed. */
+export function resizePublishedElastic(edits: ReaderElasticEdits, id: string, start: ViewRect, next: ViewRect): ReaderElasticEdits {
+  const member = edits.document.members.get(id);
+  const {x, y, width, height} = next;
+  if (!member || edits.hidden.has(id) || edits.textFolds.get(id)?.folded || !validElasticPosition(next)
+    || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0
+    || width === start.width && height === start.height) return edits;
+  const position = {x, y};
+  if (member.textCard) {
+    const document = updateElasticTextCardLayout(edits.document, id, {position, width, height});
+    return document === edits.document ? edits : {...edits, document};
+  }
+  const document = moveElasticMembers(edits.document, new Map([[id, position]]));
+  return {...edits, document, cardSizes: new Map(edits.cardSizes).set(id, {width, height})};
 }
 
 /** Retain a visible card so the reader always has an attention target. */

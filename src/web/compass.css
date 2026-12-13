@@ -109,7 +109,44 @@
   font-weight: 650;
 }
 .kplex-publication [data-publication-elastic] .is-publication-moving { cursor: grabbing; }
-.kplex-publication .kplex-thought.is-publication-moving + .kplex-publication-card-controls { visibility: hidden; }
+.kplex-publication .kplex-thought:is(.is-publication-moving, .is-publication-resizing) + .kplex-publication-card-controls { visibility: hidden; }
+.kplex-publication [data-publication-resize] {
+  position: absolute;
+  z-index: 3;
+  touch-action: none;
+  --resize-outset: -3px;
+  --resize-width: 7px;
+  --resize-corner: 12px;
+  --resize-inset: 8px;
+}
+.kplex-publication [data-publication-resize]:is([data-publication-resize=n], [data-publication-resize=s]) {
+  inset-inline: var(--resize-inset);
+  height: var(--resize-width);
+  cursor: ns-resize;
+}
+.kplex-publication [data-publication-resize]:is([data-publication-resize=w], [data-publication-resize=e]) {
+  inset-block: var(--resize-inset);
+  width: var(--resize-width);
+  cursor: ew-resize;
+}
+.kplex-publication [data-publication-resize]:is([data-publication-resize=n], [data-publication-resize=nw], [data-publication-resize=ne]) { top: var(--resize-outset); }
+.kplex-publication [data-publication-resize]:is([data-publication-resize=s], [data-publication-resize=sw], [data-publication-resize=se]) { bottom: var(--resize-outset); }
+.kplex-publication [data-publication-resize]:is([data-publication-resize=w], [data-publication-resize=nw], [data-publication-resize=sw]) { left: var(--resize-outset); }
+.kplex-publication [data-publication-resize]:is([data-publication-resize=e], [data-publication-resize=ne], [data-publication-resize=se]) { right: var(--resize-outset); }
+.kplex-publication [data-publication-resize]:is([data-publication-resize=nw], [data-publication-resize=ne], [data-publication-resize=sw], [data-publication-resize=se]) {
+  width: var(--resize-corner);
+  height: var(--resize-corner);
+}
+.kplex-publication [data-publication-resize]:is([data-publication-resize=nw], [data-publication-resize=se]) { cursor: nwse-resize; }
+.kplex-publication [data-publication-resize]:is([data-publication-resize=ne], [data-publication-resize=sw]) { cursor: nesw-resize; }
+@media (pointer: coarse) {
+  .kplex-publication [data-publication-resize] {
+    --resize-outset: -5px;
+    --resize-width: 12px;
+    --resize-corner: 16px;
+    --resize-inset: 10px;
+  }
+}
 .kplex-publication .kplex-elastic-text-header { justify-content: space-between; cursor: pointer; }
 .kplex-publication .kplex-elastic-text-content [data-publication-canvas-video] {
   display: inline-flex;
