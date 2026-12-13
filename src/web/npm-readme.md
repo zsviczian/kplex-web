@@ -1,6 +1,6 @@
 # K-Plex Web
 
-The browser build of K-Plex Compass and Sidecar for read-only publications.
+The browser build of K-Plex Compass, Mind Map, Exploration Canvas, and Sidecar for read-only publications.
 `compass.js` is an ES module and `compass.css` supplies its styles. Use the same
 package release for both files when embedding the reader. On a static site,
 keep the bundled runtime modules together in the same folder.
