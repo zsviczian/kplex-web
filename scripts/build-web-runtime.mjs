@@ -18,7 +18,7 @@ const readText = async path => (await readFile(new URL(path, input), "utf8")).re
 const version = process.env.KPLEX_WEB_PACK_VERSION ?? pluginVersion;
 if (!/^\d+\.\d+\.\d+(?:-beta-\d+)?$/.test(version)) throw new Error("Invalid runtime pack version");
 const baseVersion = version.split("-")[0];
-const {version: webRuntimeVersion} = JSON.parse(await readFile(new URL("package.json", root), "utf8"));
+const {version: webRuntimeVersion, description} = JSON.parse(await readFile(new URL("package.json", root), "utf8"));
 if (!/^\d+\.\d+\.\d+$/.test(webRuntimeVersion)) throw new Error("Specify a numeric webRuntimeVersion in package.json");
 const sourceCommit = process.env.KPLEX_WEB_SOURCE_COMMIT;
 if (sourceCommit !== undefined && !/^[0-9a-f]{40}$/.test(sourceCommit)) throw new Error("Expected a full K-Plex source commit SHA");
@@ -109,7 +109,7 @@ async function writeNpmPackage({files}, packText, cdnScript) {
   const manifest = {
     name: WEB_RUNTIME_PACKAGE_NAME,
     version: webRuntimeVersion,
-    description: "Read-only K-Plex Compass and Sidecar for static publications.",
+    description,
     license: "AGPL-3.0-only",
     type: "module",
     exports: {
