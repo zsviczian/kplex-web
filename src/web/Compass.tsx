@@ -37,6 +37,9 @@ import {elasticMovementPositions, planElasticMovement, type ElasticMovementDepth
 
 type Camera = ViewPoint & {scale: number};
 type Pointer = ViewPoint & {inStrip: boolean};
+type CardTap = {pointer: number; target: HTMLElement; origin: ViewPoint; started: number; cancelled: boolean};
+const cardTapSlop = 5;
+const cardTapHold = 500;
 
 /** Admit only the canonical player link emitted by the canvas publisher. Keep a watch link for offline use. */
 function bindCanvasVideo(link: HTMLAnchorElement, document: Document, resources: PublicationResources | undefined): void {
@@ -186,7 +189,8 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
   const cameraActions = useRef<HTMLDivElement>(null);
   const camera = useRef<Camera>({x: 0, y: 0, scale: 1});
   const manuallyMoved = useRef(false);
-  const pointerState = useRef<{points: Map<number, Pointer>; origin: Pointer | null; moved: boolean}>({points: new Map(), origin: null, moved: false});
+  const pointerState = useRef<{points: Map<number, Pointer>; origin: Pointer | null; moved: boolean; cardTap?: CardTap}>(
+    {points: new Map(), origin: null, moved: false});
   const elasticDrag = useRef<ElasticDrag | undefined>(undefined);
   const elasticResize = useRef<ElasticResize | undefined>(undefined);
   const focusCenter = useRef(false);
@@ -537,7 +541,8 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     const href = browser?.location.href ?? (resources && new URL("index.html", resources.siteURL).href);
     if (!href) throw new Error("Publication address unavailable");
     const url = new URL(href);
-    url.search = "";
+    // A content provider can use the original query to identify the local document.
+    if (url.protocol !== "content:") url.search = "";
     url.hash = "";
     return url;
   }
@@ -688,6 +693,9 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     const point = {...position(event.currentTarget, event.clientX, event.clientY), inStrip};
     if (state.points.size === 0) {
       state.origin = point;
+      const touchCard = event.pointerType === "touch" && target.closest<HTMLElement>("[data-publication-node]");
+      if (touchCard) state.cardTap = {pointer: event.pointerId, target: touchCard,
+        origin: {x: event.clientX, y: event.clientY}, started: event.timeStamp, cancelled: false};
       const element = namedCanvas && target.closest<HTMLElement>("[data-publication-occurrence]");
       const card = element && scene.cardById.get(element.dataset.publicationOccurrence ?? "");
       const depth = event.pointerType !== "touch" && event.shiftKey ? event.ctrlKey || event.metaKey ? 2 : 1 : 0;
@@ -723,6 +731,10 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     const state = pointerState.current;
     const current = state.points.get(event.pointerId);
     if (!current) return;
+    const tap = state.cardTap;
+    if (tap?.pointer === event.pointerId && Math.hypot(event.clientX - tap.origin.x, event.clientY - tap.origin.y) >= cardTapSlop) {
+      tap.cancelled = true;
+    }
     const [first, second] = state.points.values();
     const previous = gesture(first, second);
     const point = {...position(event.currentTarget, event.clientX, event.clientY), inStrip: current.inStrip};
@@ -732,7 +744,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     const drag = elasticDrag.current;
     if (drag?.pointer === event.pointerId && !nextSecond) {
       const x = point.x - drag.origin.x, y = point.y - drag.origin.y;
-      if (!drag.delta && Math.hypot(x, y) < 5) return;
+      if (!drag.delta && Math.hypot(x, y) < cardTapSlop) return;
       if (!drag.delta) {
         state.moved = true;
         capturePointer(event.currentTarget, event.pointerId);
@@ -750,7 +762,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
       return;
     }
     if (!nextSecond && current.inStrip && !state.moved) return;
-    if (!state.moved && !nextSecond && state.origin && Math.hypot(point.x - state.origin.x, point.y - state.origin.y) < 5) return;
+    if (!state.moved && !nextSecond && state.origin && Math.hypot(point.x - state.origin.x, point.y - state.origin.y) < cardTapSlop) return;
     if (!state.moved) {
       state.moved = true;
       for (const id of state.points.keys()) capturePointer(event.currentTarget, id);
@@ -758,6 +770,7 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
     adjust(previous, next, next.distance / previous.distance);
   }
 
+  /** Complete an owned stationary tap before any optional compatibility click. */
   function onPointerEnd(event: ReactPointerEvent<HTMLDivElement>) {
     const resize = elasticResize.current;
     if (resize?.pointer === event.pointerId) {
@@ -768,8 +781,21 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
         editElastic((current, existing) => existing === resize.edits ? resizePublishedElastic(current, resize.card, resize.start, next) : current);
       }
     }
-    pointerState.current.points.delete(event.pointerId);
-    if (elasticDrag.current?.pointer === event.pointerId) finishCardDrag(event.type === "pointerup");
+    const state = pointerState.current;
+    const released = event.type === "pointerup";
+    state.points.delete(event.pointerId);
+    if (elasticDrag.current?.pointer === event.pointerId) finishCardDrag(released);
+    const tap = state.cardTap;
+    if (tap?.pointer !== event.pointerId) return;
+    state.cardTap = undefined;
+    const stationary = !state.moved && !tap.cancelled && !state.points.size
+      && Math.hypot(event.clientX - tap.origin.x, event.clientY - tap.origin.y) < cardTapSlop;
+    // A native follow-up click must never activate either a completed tap or a cancelled press.
+    state.moved = true;
+    if (!released || !stationary || event.timeStamp - tap.started >= cardTapHold) return;
+    const hit = tap.target.ownerDocument.elementFromPoint(event.clientX, event.clientY);
+    const id = scene.cardById.get(tap.target.dataset.publicationOccurrence ?? "")?.node?.id;
+    if (id && tap.target.contains(hit)) activate(id, false);
   }
 
   /** Clear both captured preview and pointer state on cancellation, pinch or a completed move. */
@@ -879,13 +905,17 @@ export function Compass({publication, markerPrefix, resources, browser}: {public
       onLostPointerCapture={/** Transferring a card's implicit capture to the viewport keeps that contact live. */ event => {
         if (!event.currentTarget.hasPointerCapture(event.pointerId)) onPointerEnd(event);
       }}
+      onContextMenuCapture={/** A context-menu gesture retires the pending tap before the card opens its menu. */ () => {
+        const tap = pointerState.current.cardTap;
+        if (tap) tap.cancelled = true;
+      }}
       onContextMenu={event => {
         if (event.defaultPrevented) return;
         event.preventDefault();
         showCanvasMenu(event.currentTarget, {x: event.clientX, y: event.clientY});
       }}
       onPointerLeave={event => {hover.current?.clear(); if (!event.currentTarget.hasPointerCapture(event.pointerId)) onPointerEnd(event);}}
-      onClickCapture={/** A completed graph gesture cannot activate a card under either finger. */ event => {
+      onClickCapture={/** A completed graph gesture or explicit tap cannot also activate through a click. */ event => {
         if (event.detail && pointerState.current.moved) {
           event.stopPropagation(); pointerState.current.moved = false;
         }

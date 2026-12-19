@@ -138,7 +138,8 @@ test("text card resizing respects folding and keeps the expanded size across fol
 });
 
 test("hosted and offline public note links retain the named canvas only for its members", () => {
-  for (const base of [new URL("https://example.test/reader/index.html"), new URL("file:///local/publication.html")]) {
+  for (const address of ["https://example.test/reader/index.html", "file:///local/publication.html", "content://provider/document/7"]) {
+    const base = new URL(address);
     const preferences = {view: "elastic", canvas: canvas.id};
     const memberLink = publicationAddress(base, {id: neighbor, canvas: preferences});
     assert.deepEqual(readPublicationAddress(memberLink.href, base, publication).location.canvas, preferences);
@@ -148,6 +149,14 @@ test("hosted and offline public note links retain the named canvas only for its 
     assert.equal(destination.canvas.view, "compass");
     assert.equal(destination.canvas.canvas, undefined);
   }
+});
+
+test("content-provider addresses keep their original path and query when setting a note fragment", () => {
+  const base = new URL("content://provider/document/7?type=html");
+  const link = publicationAddress(base, {id: neighbor, fragment: "h-map"});
+  assert.equal(link.href, `${base.href}#node=${neighbor}&fragment=h-map`);
+  assert.equal(readPublicationAddress(link.href, base, publication).location.id, neighbor);
+  assert.equal(readPublicationAddress(link.href.replace("//provider/", "//elsewhere/"), base, publication), undefined);
 });
 
 test("published canvas pins occupy their saved slots alongside note pins", () => {

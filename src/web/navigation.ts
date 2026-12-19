@@ -49,11 +49,16 @@ function bindCanvas(publication: Publication, location: PublicationLocation, ope
   return {...location, canvas: {...location.canvas, view: "compass", canvas: undefined}};
 }
 
+/** Keep local file and content-provider addresses on the originally opened document. */
+export function usesOfflineAddress(url: Pick<URL, "protocol">): boolean {
+  return url.protocol === "file:" || url.protocol === "content:";
+}
+
 /** Read the public URL with a non-disclosing fallback for a missing ID. */
 function locationFrom(publication: Publication, url: URL, useSiteDefaults = true): {
   location: PublicationLocation; addressProblem?: AddressProblem; matches: readonly NodeId[];
 } {
-  const local = url.protocol === "file:" && url.hash.startsWith("#node=") ? new URLSearchParams(url.hash.slice(1)) : null;
+  const local = usesOfflineAddress(url) && url.hash.startsWith("#node=") ? new URLSearchParams(url.hash.slice(1)) : null;
   const raw = local ? local.get("node") : url.searchParams.get("node") ?? url.searchParams.get("node-id");
   const matches = raw === null ? [] : publicationIdMatches(publication, raw);
   const id = matches.length === 1 ? matches[0] : undefined;
@@ -76,8 +81,9 @@ export function offlineNodeAddress(id: string, fragment: string, canvas?: Partia
 export function documentDestination(raw: string, site: URL, publication: Publication, currentId: NodeId): PublicationLocation | undefined {
   try {
     const url = new URL(raw, site);
-    if (url.origin !== site.origin || url.pathname !== site.pathname && url.pathname !== `${site.pathname}index.html`) return undefined;
-    if (raw.startsWith("#node=") && site.protocol === "file:") {
+    if (url.protocol !== site.protocol || url.host !== site.host || url.origin !== site.origin
+      || url.pathname !== site.pathname && url.pathname !== `${site.pathname}index.html`) return undefined;
+    if (raw.startsWith("#node=") && usesOfflineAddress(site)) {
       const {location, addressProblem} = locationFrom(publication, url, false);
       return addressProblem ? undefined : location;
     }
@@ -94,7 +100,7 @@ export function documentDestination(raw: string, site: URL, publication: Publica
 /** Use the reader's actual path for both nested websites and offline HTML files. */
 export function publicationAddress(base: URL, location: PublicationLocation, id: string = location.id): URL {
   const url = new URL(base);
-  if (url.protocol === "file:") {
+  if (usesOfflineAddress(url)) {
     url.hash = offlineNodeAddress(id, location.fragment ?? "", location.canvas);
     return url;
   }
@@ -109,10 +115,10 @@ export function publicationAddress(base: URL, location: PublicationLocation, id:
 export function readPublicationAddress(raw: string, base: URL, publication: Publication): ReturnType<typeof locationFrom> | undefined {
   try {
     const url = new URL(raw, base);
-    if (url.protocol !== base.protocol || url.origin !== base.origin || url.username || url.password) return undefined;
+    if (url.protocol !== base.protocol || url.host !== base.host || url.origin !== base.origin || url.username || url.password) return undefined;
     const page = (path: string) => path.endsWith("/") ? path + "index.html" : path;
     if (page(url.pathname) !== page(base.pathname)
-      || !(url.searchParams.has("node") || url.searchParams.has("node-id") || url.protocol === "file:" && url.hash.startsWith("#node="))) return undefined;
+      || !(url.searchParams.has("node") || url.searchParams.has("node-id") || usesOfflineAddress(url) && url.hash.startsWith("#node="))) return undefined;
     return locationFrom(publication, url, false);
   } catch {
     return undefined;
@@ -125,6 +131,17 @@ function readBrowserPosition(entry: unknown, publicationId: string): BrowserPosi
     || !("position" in entry) || typeof entry.position !== "number" || !Number.isSafeInteger(entry.position) || entry.position < 0
     || !("last" in entry) || typeof entry.last !== "number" || !Number.isSafeInteger(entry.last) || entry.last < entry.position) return null;
   return {position: entry.position, last: entry.last};
+}
+
+/** File previews can deny History API writes while the reader remains interactive. */
+function writeBrowserHistory(history: History, method: "pushState" | "replaceState", marker: object, url?: URL): boolean {
+  try {
+    history[method](marker, "", url);
+    return true;
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "SecurityError") return false;
+    throw error;
+  }
 }
 
 /** Treat reload/native history as browser navigation and embedded mounts as purely local navigation. */
@@ -140,24 +157,36 @@ export function usePublicationNavigation(publication: Publication, owner: Window
   });
   const attention = state.entries[state.index];
   const browserEnd = useRef(state.browser?.last ?? 0);
+  const browserEnabled = state.browser !== undefined;
   useEffect(() => {
-    if (!owner || !publicationId) return;
+    if (!owner || !publicationId || !browserEnabled) return;
     const history = owner.history;
+    /** Reuse the known part of the browser trail if a later history write is denied. */
     const onPopState = (event: PopStateEvent) => {
       const {location, addressProblem} = locationFrom(publication, new URL(owner.location.href));
       const marker = readBrowserPosition(event.state, publicationId);
       // A push after going back replaces newer entries, including stale bounds on older markers.
       const browser = marker ? {...marker, last: Math.max(marker.position, browserEnd.current)} : {position: 0, last: 0};
       browserEnd.current = browser.last;
-      history.replaceState({kplexPublication: publicationId, ...browser}, "");
+      const recording = writeBrowserHistory(history, "replaceState", {kplexPublication: publicationId, ...browser});
       prepare.current(location.id);
-      setState(previous => ({entries: [location], index: 0, addressProblem, browser, visits: visit(previous.visits, location)}));
+      setState(previous => {
+        const index = marker && previous.browser ? previous.index + marker.position - previous.browser.position : -1;
+        const shared = {addressProblem, browser: recording ? browser : undefined, visits: visit(previous.visits, location)};
+        if (index < 0 || index > previous.entries.length) return {...shared, entries: [location], index: 0};
+        const entries = [...previous.entries];
+        entries[index] = location;
+        return {...shared, entries, index};
+      });
     };
     const initial = readBrowserPosition(history.state, publicationId) ?? {position: 0, last: 0};
-    history.replaceState({kplexPublication: publicationId, ...initial}, "");
+    if (!writeBrowserHistory(history, "replaceState", {kplexPublication: publicationId, ...initial})) {
+      setState(previous => ({...previous, browser: undefined}));
+      return;
+    }
     owner.addEventListener("popstate", onPopState);
     return () => owner.removeEventListener("popstate", onPopState);
-  }, [owner, publication, publicationId]);
+  }, [owner, publication, publicationId, browserEnabled]);
 
   /** Route canvas, addresses, search and safe document links through one history operation. */
   function activate(destination: PublicationLocation): boolean {
@@ -165,15 +194,18 @@ export function usePublicationNavigation(publication: Publication, owner: Window
     if (!publication.nodes.has(location.id) || !state.addressProblem && attention.id === location.id
       && attention.fragment === location.fragment && sameCanvasSettings(attention.canvas, location.canvas)) return false;
     prepare.current(location.id);
+    let browser: BrowserPosition | undefined;
     if (owner && publicationId && state.browser) {
-      const position = state.browser.position + 1, browser = {position, last: position};
-      owner.history.pushState({kplexPublication: publicationId, ...browser}, "", publicationAddress(new URL(owner.location.href), location));
-      browserEnd.current = position;
-      setState({entries: [location], index: 0, browser, visits: visit(state.visits, location)});
-      return true;
+      const position = state.browser.position + 1;
+      const next = {position, last: position};
+      const url = publicationAddress(new URL(owner.location.href), location);
+      if (writeBrowserHistory(owner.history, "pushState", {kplexPublication: publicationId, ...next}, url)) {
+        browser = next;
+        browserEnd.current = position;
+      }
     }
     const index = state.index + 1;
-    setState({entries: [...state.entries.slice(0, index), location], index, visits: visit(state.visits, location)});
+    setState({entries: [...state.entries.slice(0, index), location], index, browser, visits: visit(state.visits, location)});
     return true;
   }
 
@@ -181,12 +213,14 @@ export function usePublicationNavigation(publication: Publication, owner: Window
   function changeCanvas(settings: Partial<PublicationCanvasSettings>) {
     const location = bindCanvas(publication, {...attention, canvas: {...attention.canvas, ...settings}});
     if (sameCanvasSettings(attention.canvas, location.canvas)) return;
-    if (owner && publicationId && state.browser) {
-      owner.history.replaceState(owner.history.state, "", publicationAddress(new URL(owner.location.href), location));
+    let browser = state.browser;
+    if (owner && publicationId && browser) {
+      const url = publicationAddress(new URL(owner.location.href), location);
+      if (!writeBrowserHistory(owner.history, "replaceState", {kplexPublication: publicationId, ...browser}, url)) browser = undefined;
     }
     const entries = [...state.entries];
     entries[state.index] = location;
-    setState({...state, entries});
+    setState({...state, entries, browser});
   }
 
   const canGoBack = state.browser ? state.browser.position > 0 : state.index > 0;

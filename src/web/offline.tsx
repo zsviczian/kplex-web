@@ -3,7 +3,7 @@ import {createRoot} from "react-dom/client";
 import {isPublicationPath, offlineResourceChunkBytes, offlineResourcePath, offlineResourceTemplate, PUBLICATION_MANIFEST_MAX_BYTES} from "../core/plex/publication";
 import {compassControls} from "../lang/webPublication";
 import {mountOfflineCompass} from "./mount";
-import {offlineNodeAddress} from "./navigation";
+import {offlineNodeAddress, usesOfflineAddress} from "./navigation";
 import {publicationResources} from "./resources";
 
 const element = document.querySelector<HTMLElement>("[data-kplex-demo]");
@@ -45,7 +45,7 @@ function openOfflinePublication(container: HTMLElement): void {
         signal.throwIfAborted();
         return transport ? localFileBytes(document, transport, path, limit, signal) : bytes(path, limit);
       },
-      owner.location.protocol === "file:" ? offlineNodeAddress : undefined));
+      usesOfflineAddress(owner.location) ? offlineNodeAddress : undefined));
     owner.addEventListener("pagehide", function dispose(event) {
       if (event.persisted) return;
       owner.removeEventListener("pagehide", dispose);
